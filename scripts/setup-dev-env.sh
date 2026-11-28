@@ -62,6 +62,8 @@ MEAL_API_URL=http://127.0.0.1:3106
 MEAL_TODOS_API_URL=http://127.0.0.1:3105
 # focus-service -> todo-service (checking a task-linked session is readable).
 FOCUS_TODOS_API_URL=http://127.0.0.1:3105
+# meditation-service -> todo-service (the sitting switch's grant + seed call).
+MEDITATION_TODOS_API_URL=http://127.0.0.1:3105
 FOCUS_API_URL=http://127.0.0.1:3107
 
 # --- content-encryption master keys (per-service custody) -------------------

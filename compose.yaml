@@ -293,6 +293,10 @@ services:
       # Master key for the owner-key table (own custody, MAP M3). Fail-fast here;
       # the service also refuses to boot without it.
       MEDITATION_MASTER_KEY: ${MEDITATION_MASTER_KEY:?MEDITATION_MASTER_KEY is required (openssl rand -base64 32)}
+      # todo-service base URL for the task-linked sitting switch: the origin grant
+      # and the seed request both read this one knob. No code fallback, same
+      # reasoning as MEAL_TODOS_API_URL.
+      MEDITATION_TODOS_API_URL: ${MEDITATION_TODOS_API_URL:-http://todo-service:3005}
       # Per-service read-through cache (fail-open). Injected here; .env unchanged.
       REDIS_URL: redis://redis-meditation:6379
     volumes:
