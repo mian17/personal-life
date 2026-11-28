@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { KeysModule } from '@life/service-kit';
 import { MEDITATION_CACHE, createMeditationCache } from '../cache/meditation-cache.js';
+import { MeditationTodoModule } from '../meditation-todo/meditation-todo.module.js';
 import { MASTER_KEY_ENV } from '../service-config.js';
 import { SettingsModule } from '../settings/settings.module.js';
 import { Session } from './session.entity.js';
@@ -12,9 +13,13 @@ import { SessionsService } from './sessions.service.js';
   imports: [
     TypeOrmModule.forFeature([Session]),
     KeysModule.forRoot({ masterKeyEnv: MASTER_KEY_ENV }),
-    // The day-done read is measured against the owner's current goal, so this slice reads
-    // settings through its exported service rather than a second reader of the same row.
+    // Two reads of the settings side: the goal that applies on a sitting's day
+    // (`GoalHistoryService`), and the goal as it stands for the day-done read
+    // (`SettingsService`) — through their exported services, never a second reader.
     SettingsModule,
+    // A day whose sittings reach its goal owes todo-service a tick, and the producer
+    // writes it inside `record()`'s transaction.
+    MeditationTodoModule,
   ],
   controllers: [SessionsController],
   providers: [

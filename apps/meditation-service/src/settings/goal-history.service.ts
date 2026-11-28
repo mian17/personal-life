@@ -1,8 +1,20 @@
-import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  Inject,
+  Injectable,
+  Logger,
+  Optional,
+  forwardRef,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, type EntityManager } from 'typeorm';
 import { ENC_PREFIX, decryptField, encryptField } from '@life/crypto';
-import { KeysService } from '@life/service-kit';
+import {
+  KeysService,
+  TODOS_RENAME_PRODUCER,
+  oneLine,
+  type TodoTitleRefresher,
+} from '@life/service-kit';
 import { MEDITATION_CACHE, type MeditationCache } from '../cache/meditation-cache.js';
 import { DATE_ONLY } from './goal-history.dto.js';
 import { GoalHistory } from './goal-history.entity.js';
@@ -68,6 +80,20 @@ export function resolveGoal(rows: GoalRow[], day: string): number | null {
 }
 
 /**
+ * What a goal write needs from this service's producer: the shared title refresh, and the one
+ * case the shared shape cannot name — a save that named no day at all.
+ *
+ * Extending rather than widening `TodoTitleRefresher` keeps the shared contract every producer
+ * answers (meals has no history, so a day always exists for it), while stating the second
+ * question where it is actually asked: "re-title from the aim in force now", not "a day before
+ * every dated goal", which was a date pretending to be an absence.
+ */
+interface MeditationTitleRefresher extends TodoTitleRefresher {
+  /** Re-title the owner's open task from the aim the settings row holds right now. */
+  refreshTitlesToCurrentAim(ownerSub: string, manager: EntityManager): Promise<void>;
+}
+
+/**
  * The client's own day, or a 400. The service never reads its own clock for "today", so a
  * missing or impossible day is refused rather than defaulted. A shape-valid day that is not a
  * real calendar day (`2026-02-31`) is impossible too: the round trip through UTC shows it did
@@ -95,10 +121,26 @@ export function requireDay(date: string | undefined): string {
  */
 @Injectable()
 export class GoalHistoryService {
+  private readonly logger = new Logger(GoalHistoryService.name);
+
   constructor(
     @InjectRepository(GoalHistory) private readonly goals: Repository<GoalHistory>,
     @Inject(MEDITATION_CACHE) private readonly cache: MeditationCache,
     private readonly keys: KeysService,
+    /**
+     * The todo producer a goal change reports itself to, reached by token rather than by
+     * class: the producer injects this service, so importing its class here would be a module
+     * cycle `emitDecoratorMetadata` turns into a boot-time reference error. `forwardRef` around
+     * the token closes the DI edge the token itself makes.
+     *
+     * Optional only so a hand-built service in a unit suite still constructs; the shipped graph
+     * always provides it. `@Optional()` keeps an absent token from failing boot, and
+     * `retitleOpenTask` then warns by token name — so the gap is visible in the log and the
+     * owner's goal write still succeeds.
+     */
+    @Optional()
+    @Inject(forwardRef(() => TODOS_RENAME_PRODUCER))
+    private readonly titleRefresher?: MeditationTitleRefresher,
   ) {}
 
   /**
@@ -118,7 +160,57 @@ export class GoalHistoryService {
     // Bump AFTER the write: a read landing during it must not repopulate the new generation
     // with pre-write rows, and a thrown write never bumps.
     await this.cache.bumpGeneration(ownerSub);
+    await this.retitleOpenTask(ownerSub, validFrom);
     return { validFrom, minutes };
+  }
+
+  /**
+   * Re-title the owner's open task from the goal valid on `day` — the dated goal write's case.
+   *
+   * The day is only what the goal is read for; the intent itself carries none, because a rename
+   * names no occurrence.
+   */
+  async retitleOpenTask(ownerSub: string, day: string): Promise<void> {
+    await this.retitle(ownerSub, (refresher) =>
+      refresher.refreshTitles(ownerSub, day, this.goals.manager),
+    );
+  }
+
+  /**
+   * Re-title the owner's open task from the aim in force now — the undated settings save's case.
+   *
+   * That save names no day, so there is no history row to resolve a goal from; the title follows
+   * the settings row the save just wrote, which is the same number the app counts a day against.
+   */
+  async retitleOpenTaskToCurrentAim(ownerSub: string): Promise<void> {
+    await this.retitle(ownerSub, (refresher) =>
+      refresher.refreshTitlesToCurrentAim(ownerSub, this.goals.manager),
+    );
+  }
+
+  /**
+   * Run one title refresh, degraded.
+   *
+   * A title is never worth a failed settings save, so both ways this can miss — no producer
+   * wired, or a producer that throws before its own guard runs — come out as one ids-only line
+   * and nothing else.
+   */
+  private async retitle(
+    ownerSub: string,
+    work: (refresher: MeditationTitleRefresher) => Promise<void>,
+  ): Promise<void> {
+    const refresher = this.titleRefresher;
+    if (refresher === undefined) {
+      this.logger.warn(
+        `todo title refresh skipped for ${ownerSub}: TODOS_RENAME_PRODUCER is not provided`,
+      );
+      return;
+    }
+    try {
+      await work(refresher);
+    } catch (err) {
+      this.logger.warn(`todo title refresh failed for ${ownerSub}: ${oneLine(err)}`);
+    }
   }
 
   /** The owner's whole history, oldest first, decrypted after the cache — never inside its loader. */

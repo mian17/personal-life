@@ -79,6 +79,11 @@ export class SettingsService {
    * from `meditation_goal`. A caller that names no day gets no history write — this service
    * never reads its own clock for "today", so there is no day to write.
    *
+   * Either way the write re-titles the owner's open task, because the number in that title is
+   * the goal. Exactly once, and by two different questions: a dated save reports through
+   * `setGoal`, which re-titles from that day's goal, while the undated one asks for the aim in
+   * force now — the goal this save just wrote. Neither can double-report.
+   *
    * The day is judged before either write, so an impossible one is a 400 that changed nothing.
    */
   async replace(ownerSub: string, dto: SettingsDto): Promise<SettingsContent> {
@@ -90,7 +95,8 @@ export class SettingsService {
 
     await this.settings.save(row);
     await this.cache.bumpGeneration(ownerSub);
-    if (day !== undefined) await this.goalHistory.setGoal(ownerSub, day, content.goalMinutes);
+    if (day === undefined) await this.goalHistory.retitleOpenTaskToCurrentAim(ownerSub);
+    else await this.goalHistory.setGoal(ownerSub, day, content.goalMinutes);
     return content;
   }
 

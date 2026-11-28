@@ -1,7 +1,8 @@
-import { Module } from '@nestjs/common';
+import { Module, forwardRef } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { KeysModule } from '@life/service-kit';
 import { MEDITATION_CACHE, createMeditationCache } from '../cache/meditation-cache.js';
+import { MeditationTodoModule } from '../meditation-todo/meditation-todo.module.js';
 import { MASTER_KEY_ENV } from '../service-config.js';
 import { GoalHistoryController } from './goal-history.controller.js';
 import { GoalHistory } from './goal-history.entity.js';
@@ -14,6 +15,10 @@ import { SettingsService } from './settings.service.js';
   imports: [
     TypeOrmModule.forFeature([Settings, GoalHistory]),
     KeysModule.forRoot({ masterKeyEnv: MASTER_KEY_ENV }),
+    // `forwardRef` because the settings side reports a goal change to the todo producer: the
+    // two modules need each other, and a plain import pair is a circular one. The producer is
+    // reached through `TODOS_RENAME_PRODUCER`, so no class crosses the cycle.
+    forwardRef(() => MeditationTodoModule),
   ],
   controllers: [SettingsController, GoalHistoryController],
   providers: [

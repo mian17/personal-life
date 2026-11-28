@@ -1,16 +1,24 @@
-import { AlertBanner, SettingsBlock, SettingsRow, SettingsShell } from '@life/ui';
+import { AlertBanner, SettingsBlock, SettingsRow, SettingsShell, StatusText } from '@life/ui';
 import { submitFeedbackAction } from '@/app/feedback-actions';
-import { fetchSettings, type SettingsRow as StoredSettings } from '@/lib/meditation-api';
+import {
+  fetchSettings,
+  getMeditationTodos,
+  type MeditationTodoState,
+  type SettingsRow as StoredSettings,
+} from '@/lib/meditation-api';
 import { DailyGoalForm, SAVE_FAILED_FLAG } from './daily-goal-form';
+import { MeditationTodoSwitch } from './meditation-todo-toggle';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * `/meditation/settings` — the shell draws Appearance, Comfort and Support; the page adds the two
- * groups it owns: the daily goal, and the sitting log's entry point.
+ * `/meditation/settings` — the shell draws Appearance, Comfort and Support; the page adds the three
+ * groups it owns: the daily goal, the todo switch, and the sitting log's entry point.
  *
  * The log is a row rather than a toolbar icon, and it sits outside the goal's branch: it opens a
- * page, so an unreachable service must not take it away with the form.
+ * page, so an unreachable service must not take it away with the form. The todo switch is its own
+ * block for the same reason — a goal the service will not read back says nothing about whether
+ * meditation may write tasks, and the switch's state is read separately on purpose.
  *
  * The stored sitting length and the bells have no editor here: the idle screen's stepper picks the
  * length of the sitting being started, and `/meditation`'s bells sheet owns the bells. Both are
@@ -20,6 +28,7 @@ export default async function MeditationSettingsRoute({
   searchParams,
 }: Readonly<{ searchParams: Promise<{ error?: string }> }>) {
   const settings = await readSettings();
+  const todoState = await readTodoState();
   const saveFailed = (await searchParams).error === SAVE_FAILED_FLAG;
 
   return (
@@ -34,6 +43,13 @@ export default async function MeditationSettingsRoute({
       ) : (
         <DailyGoalForm goalMinutes={settings.goalMinutes} saveFailed={saveFailed} />
       )}
+      <SettingsBlock title="Todos">
+        <SettingsRow
+          label="Daily task"
+          description={consentLine(todoState)}
+          control={todoControl(todoState)}
+        />
+      </SettingsBlock>
       <SettingsBlock title="Sitting log">
         <SettingsRow
           label="Sitting log"
@@ -43,6 +59,37 @@ export default async function MeditationSettingsRoute({
       </SettingsBlock>
     </SettingsShell>
   );
+}
+
+/**
+ * The row's control: the switch, seeded from the state the service reports, or the reason the
+ * state could not be read.
+ *
+ * An unread state is not an off state — drawing the switch off would invite a press that reports
+ * success for something the user may already have turned on, so the row says what failed instead.
+ */
+function todoControl(state: MeditationTodoState | null) {
+  if (state === null) {
+    return <StatusText>{`Couldn't read your daily task setting. Reload to try again.`}</StatusText>;
+  }
+
+  return <MeditationTodoSwitch enabled={state.enabled} />;
+}
+
+/**
+ * The row's second line: the consent the service holds, in the service's own words.
+ *
+ * The sentence is the one stored on the consent row, never a copy of this build's
+ * constant, so a re-worded sentence is visible as the old one plus a plain statement that
+ * it is no longer current — the exact question the stored hash exists to answer. An
+ * unread state says nothing here: its reason is already the control, and two explanations
+ * of one failure read as two failures.
+ */
+function consentLine(state: MeditationTodoState | null): string | undefined {
+  if (state?.consent == null) return undefined;
+
+  const { disclosure, matchesCurrentWording } = state.consent;
+  return matchesCurrentWording ? disclosure : `${disclosure} (This wording has since changed.)`;
 }
 
 /** No stored row to open on, so the screen says what is missing instead of inventing a goal. */
@@ -58,6 +105,15 @@ function UnavailableSettings() {
 async function readSettings(): Promise<StoredSettings | null> {
   try {
     return await fetchSettings();
+  } catch {
+    return null;
+  }
+}
+
+/** The todo state the service reports, or `null` when it did not answer. */
+async function readTodoState(): Promise<MeditationTodoState | null> {
+  try {
+    return await getMeditationTodos();
   } catch {
     return null;
   }

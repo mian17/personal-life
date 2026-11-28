@@ -1,28 +1,51 @@
+/**
+ * @jest-environment jsdom
+ */
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
 jest.mock('next/cache', () => ({ revalidatePath: jest.fn() }));
 jest.mock('next/navigation', () => ({ redirect: jest.fn() }));
-jest.mock('@/lib/meditation-api', () => ({ fetchSettings: jest.fn(), saveSettings: jest.fn() }));
+jest.mock('@/lib/meditation-api', () => ({
+  fetchSettings: jest.fn(),
+  saveSettings: jest.fn(),
+  getMeditationTodos: jest.fn(),
+}));
 jest.mock('@/app/feedback-actions', () => ({ submitFeedbackAction: jest.fn() }));
+jest.mock('@/app/meditation-todo-actions', () => ({ setMeditationTodosAction: jest.fn() }));
 
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
-import { SettingsBlock, SettingsRow as SettingsRowItem, SettingsShell } from '@life/ui';
+import { SettingsBlock, SettingsRow as SettingsRowItem, SettingsShell, StatusText } from '@life/ui';
 import { submitFeedbackAction } from '@/app/feedback-actions';
-import { fetchSettings, saveSettings, type SettingsRow } from '@/lib/meditation-api';
+import { setMeditationTodosAction } from '@/app/meditation-todo-actions';
+import {
+  fetchSettings,
+  getMeditationTodos,
+  saveSettings,
+  type SettingsRow,
+} from '@/lib/meditation-api';
 import MeditationSettingsPage from '@/app/meditation/settings/page';
+import { MeditationTodoSwitch } from '@/app/meditation/settings/meditation-todo-toggle';
 import { DailyGoalForm } from '@/app/meditation/settings/daily-goal-form';
 
 /**
- * `/meditation/settings` is the shared `SettingsShell` plus the two groups the app owns: the daily
- * goal, and the sitting log's way in. The shell draws Appearance, Comfort and Support, so the page's
- * own markup is a form around the goal's `SettingsBlock` and a second block holding one route row —
- * no bells group and no sitting-length control, because the idle screen's stepper and
- * `/meditation`'s bells sheet own those two values now.
+ * `/meditation/settings` is the shared `SettingsShell` plus the three groups the app owns: the
+ * daily goal, the todo switch, and the sitting log's way in. The shell draws Appearance, Comfort
+ * and Support, so the page's own markup is a form around the goal's `SettingsBlock`, a block
+ * holding the switch's row, and a third holding one route row — no bells group and no
+ * sitting-length control, because the idle screen's stepper and `/meditation`'s bells sheet own
+ * those two values now.
  */
 
 const mockedFetchSettings = fetchSettings as jest.MockedFunction<typeof fetchSettings>;
 const mockedSaveSettings = saveSettings as jest.MockedFunction<typeof saveSettings>;
+const mockedGetMeditationTodos = getMeditationTodos as jest.MockedFunction<
+  typeof getMeditationTodos
+>;
+const mockedSetMeditationTodos = setMeditationTodosAction as jest.MockedFunction<
+  typeof setMeditationTodosAction
+>;
 const mockedRedirect = redirect as jest.MockedFunction<typeof redirect>;
 const mockedRevalidatePath = revalidatePath as jest.MockedFunction<typeof revalidatePath>;
 
@@ -68,6 +91,16 @@ function goalBlock(page: any): any {
   return childList(goalForm(page))[0];
 }
 
+/** The block the page draws between the goal and the sitting log. */
+function todosBlock(page: any): any {
+  return childList(page)[1];
+}
+
+/** The block the page draws for the sitting log. */
+function logBlock(page: any): any {
+  return childList(page)[2];
+}
+
 /** The `<input>` a name addresses, as markup, so its attributes can be read. */
 function inputMarkup(html: string, name: string): string {
   return new RegExp(`<input[^>]*name="${name}"[^>]*>`).exec(html)?.[0] ?? '';
@@ -93,10 +126,24 @@ function formData(values: Record<string, string>): FormData {
   return data;
 }
 
+/**
+ * The consent evidence the service serves, seeded with a sentence no build composes: the row has to
+ * render what came back, so a page that drew the wording itself could not pass this.
+ */
+const STORED_CONSENT = {
+  disclosure: 'The sentence this owner agreed to, quoted back by the service.',
+  disclosureHash: 'a'.repeat(64),
+  matchesCurrentWording: true,
+};
+
 beforeEach(() => {
   jest.resetAllMocks();
   mockedSaveSettings.mockResolvedValue(STORED);
+  mockedGetMeditationTodos.mockResolvedValue({ enabled: false, consent: null });
+  mockedSetMeditationTodos.mockResolvedValue({ ok: true });
 });
+
+afterEach(cleanup);
 
 describe('/meditation/settings through the shared shell', () => {
   it('composes one SettingsShell titled Settings, backed to /meditation, wired to meditation feedback', async () => {
@@ -109,10 +156,10 @@ describe('/meditation/settings through the shared shell', () => {
     expect(page.props.onSubmit).toBe(submitFeedbackAction);
   });
 
-  it('adds two app groups: the Daily goal block, then the sitting log row beside it', async () => {
+  it('adds three app groups: the Daily goal block, the Todos block, then the sitting log row', async () => {
     const page = await renderPageElement();
 
-    expect(childList(page)).toHaveLength(2);
+    expect(childList(page)).toHaveLength(3);
     const block = goalBlock(page);
     expect(block.type).toBe(SettingsBlock);
     expect(block.props.title).toBe('Meditation');
@@ -124,8 +171,9 @@ describe('/meditation/settings through the shared shell', () => {
   it('reaches the sitting log from a route row, not from the toolbar', async () => {
     const page = await renderPageElement();
 
-    const [logGroup] = childList(page).slice(1);
+    const logGroup = logBlock(page);
     expect(logGroup.type).toBe(SettingsBlock);
+    expect(logGroup.props.title).toBe('Sitting log');
     const [logRow] = childList(logGroup);
     expect(logRow.type).toBe(SettingsRowItem);
     expect(logRow.props.label).toBe('Sitting log');
@@ -226,5 +274,120 @@ describe('/meditation/settings through the shared shell', () => {
       'Could not save your settings. Try again.',
     );
     expect(await renderPage()).not.toContain('Could not save your settings.');
+  });
+});
+
+describe('the todos block on /meditation/settings', () => {
+  it('is one row whose control is the switch, with no route of its own', async () => {
+    const block = todosBlock(await renderPageElement());
+    const [todosRow] = childList(block);
+
+    expect(block.type).toBe(SettingsBlock);
+    expect(todosRow.props.label).toBe('Daily task');
+    expect(todosRow.props.href).toBeUndefined();
+    expect(todosRow.props.control.type).toBe(MeditationTodoSwitch);
+  });
+
+  it('seeds the switch from the state the service reports', async () => {
+    mockedGetMeditationTodos.mockResolvedValue({ enabled: true, consent: STORED_CONSENT });
+    const block = todosBlock(await renderPageElement());
+
+    expect(childList(block)[0].props.control.props.enabled).toBe(true);
+  });
+
+  it('shows the consent sentence the service stored, never a copy of the wording', async () => {
+    mockedGetMeditationTodos.mockResolvedValue({ enabled: true, consent: STORED_CONSENT });
+    const [todosRow] = childList(todosBlock(await renderPageElement()));
+
+    // The sentence is the fetched one: a page composing the constant itself would still pass
+    // an equality check, so the assertion pins identity against what the service answered.
+    expect(todosRow.props.description).toBe(STORED_CONSENT.disclosure);
+  });
+
+  it('says the stored sentence is no longer current when the stored hash says so', async () => {
+    mockedGetMeditationTodos.mockResolvedValue({
+      enabled: true,
+      consent: { ...STORED_CONSENT, matchesCurrentWording: false },
+    });
+    const [todosRow] = childList(todosBlock(await renderPageElement()));
+
+    expect(todosRow.props.description).toContain(STORED_CONSENT.disclosure);
+    expect(todosRow.props.description).toContain('This wording has since changed.');
+  });
+
+  it('carries no consent line at all while the integration is off', async () => {
+    const [todosRow] = childList(todosBlock(await renderPageElement()));
+
+    expect(todosRow.props.description).toBeUndefined();
+  });
+
+  it('says the state could not be read instead of seeding a switch that reports success', async () => {
+    mockedGetMeditationTodos.mockRejectedValue(new Error('meditation-service is down'));
+    const control = childList(todosBlock(await renderPageElement()))[0].props.control;
+
+    expect(control.type).toBe(StatusText);
+    expect(control.props.children).toContain('Reload to try again.');
+  });
+
+  it('renders the switch from @life/ui, never a raw control', async () => {
+    const html = await renderPage();
+
+    expect(html).toContain('data-slot="switch"');
+    expect(html).toContain('aria-label="Create a daily meditation task"');
+    // The row is a bare label row plus a control: no anchor, so no chevron.
+    expect(html).toContain('>Daily task<');
+  });
+});
+
+describe('MeditationTodoSwitch', () => {
+  /** The control as a browser finds it — by the accessible name the atom gives it. */
+  const switchControl = () =>
+    screen.getByRole<HTMLButtonElement>('switch', { name: 'Create a daily meditation task' });
+
+  it('opens on the state the server read', () => {
+    render(<MeditationTodoSwitch enabled={true} />);
+
+    expect(switchControl().getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('moves on the press, before the write answers', async () => {
+    let settle: (result: { ok: true }) => void = () => undefined;
+    mockedSetMeditationTodos.mockReturnValue(new Promise((resolve) => (settle = resolve)));
+
+    render(<MeditationTodoSwitch enabled={false} />);
+    fireEvent.click(switchControl());
+
+    await waitFor(() => expect(switchControl().getAttribute('aria-checked')).toBe('true'));
+    expect(mockedSetMeditationTodos).toHaveBeenCalledWith(true);
+
+    await act(async () => settle({ ok: true }));
+  });
+
+  it('goes back and says why when the write fails', async () => {
+    mockedSetMeditationTodos.mockResolvedValue({
+      ok: false,
+      message: 'meditation-service is down',
+    });
+
+    render(<MeditationTodoSwitch enabled={false} />);
+    fireEvent.click(switchControl());
+
+    await waitFor(() =>
+      expect(screen.getByRole('status').textContent).toBe('meditation-service is down'),
+    );
+    expect(switchControl().getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('disables the control for the flight, so a second press cannot race the first', async () => {
+    let settle: (result: { ok: true }) => void = () => undefined;
+    mockedSetMeditationTodos.mockReturnValue(new Promise((resolve) => (settle = resolve)));
+
+    render(<MeditationTodoSwitch enabled={false} />);
+    fireEvent.click(switchControl());
+
+    await waitFor(() => expect(switchControl().disabled).toBe(true));
+
+    await act(async () => settle({ ok: true }));
+    await waitFor(() => expect(switchControl().disabled).toBe(false));
   });
 });
