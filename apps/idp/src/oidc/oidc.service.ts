@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { TOO_MANY_REQUESTS_MESSAGE } from '@life/service-kit';
 import type { NextFunction, Request, Response } from 'express';
 import { Provider } from 'oidc-provider';
+import { trustedProxy } from '../config/trusted-proxy.js';
 import { SigningKeyService } from '../crypto/signing-key.service.js';
 import { TokenEndpointBudget } from '../limits/token-endpoint-budget.js';
 import { OidcAdapterService } from './adapter/oidc-adapter.service.js';
@@ -185,8 +186,11 @@ export class OidcService {
         },
       });
       this.limitTokenEndpoint(provider);
-      // TLS terminates at Tailscale Serve in production; trust x-forwarded-*.
-      provider.proxy = true;
+      // Forwarded headers are believed only when a real TLS-terminating proxy
+      // sits in front and the operator says so (`TRUST_PROXY=1`). With nothing
+      // in front, honoring them would let any caller claim https — and claim any
+      // address — for itself. The BFF reads the same variable.
+      provider.proxy = trustedProxy();
       this.instance = provider;
     }
     return this.instance;
