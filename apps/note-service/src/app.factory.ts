@@ -9,7 +9,7 @@ import { VERIFIER_ENV } from './service-config.js';
  * guard and the whitelisting validation pipe. The SQLite directory exists before
  * TypeORM opens the file, and `NOTE_MASTER_KEY` is enforced by `KeysModule`.
  */
-export async function createApp(): Promise<INestApplication> {
+export function createApp(): Promise<INestApplication> {
   return createServiceApplication(AppModule, {
     sqlitePath: process.env.DB_PATH ?? join(process.cwd(), 'data', 'life.db'),
     verifierEnv: VERIFIER_ENV,

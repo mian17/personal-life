@@ -10,7 +10,7 @@ import { VERIFIER_ENV } from './service-config.js';
  * directory is created before TypeORM opens the file, and `FOCUS_MASTER_KEY` is
  * enforced by `KeysModule`'s key factory.
  */
-export async function createApp(): Promise<INestApplication> {
+export function createApp(): Promise<INestApplication> {
   resolveVerifierConfig(VERIFIER_ENV);
   return createServiceApplication(AppModule, {
     sqlitePath: process.env.FOCUS_DB_PATH ?? join(process.cwd(), 'data', 'focus.db'),
