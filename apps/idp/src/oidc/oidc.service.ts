@@ -111,9 +111,11 @@ export class OidcService {
         pkce: { required: () => true },
         // Access-token policy: JWT format, 10-minute TTL, audience-scoped via RFC 8707.
         // The id token is presented in the same exchange, so it takes that same 10 minutes.
-        // Refresh tokens: 30 days, rotated on every use, with reuse detection.
-        // Session/Grant must outlive the refresh token, or grant validation would
-        // cut the refresh chain short before its own TTL.
+        // Refresh tokens: seven days, rotated on every use, with reuse detection.
+        // The grant outlives the refresh token, or grant validation would cut the
+        // refresh chain short before its own TTL; the SSO session is deliberately
+        // shorter than both, so a new authorization needs the password after half
+        // a day (refresh tokens are not session-bound — see refresh-token.policy).
         ttl: {
           AccessToken: ACCESS_TOKEN_TTL_S,
           IdToken: ID_TOKEN_TTL_S,

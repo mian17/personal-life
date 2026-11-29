@@ -26,6 +26,14 @@ export class Session {
   @CreateDateColumn({ type: 'datetime' })
   createdAt: Date;
 
+  /**
+   * Last authenticated use; the idle timeout slides on it. The insert default
+   * keeps rows created before this column existed — and a synchronised table
+   * rebuild — from landing with no value at all.
+   */
+  @Column({ type: 'datetime', default: () => 'CURRENT_TIMESTAMP' })
+  lastSeenAt: Date;
+
   @Column({ type: 'datetime' })
   expiresAt: Date;
 }
