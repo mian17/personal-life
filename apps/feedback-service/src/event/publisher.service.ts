@@ -1,6 +1,7 @@
 import { Injectable, Logger, type OnModuleDestroy } from '@nestjs/common';
 import { connect, type ChannelModel, type ConfirmChannel } from 'amqplib';
 import type { FeedbackEvent } from '../feedback/feedback-event.entity.js';
+import { brokerUrl } from '../service-config.js';
 
 /** Durable topic exchange every feedback event is published to. */
 const EXCHANGE = 'feedback';
@@ -69,7 +70,8 @@ export class RabbitPublisher implements EventSink, OnModuleDestroy {
   private channel: ConfirmChannel | null = null;
   private opening: Promise<ConfirmChannel> | null = null;
 
-  constructor(private readonly url = process.env.RABBITMQ_URL) {}
+  /** `undefined` when no broker is configured; see `brokerUrl`. */
+  constructor(private readonly url = brokerUrl()) {}
 
   async publish(body: FeedbackSubmittedBody): Promise<void> {
     const channel = await this.channelNow();
@@ -99,7 +101,8 @@ export class RabbitPublisher implements EventSink, OnModuleDestroy {
   }
 
   private async channelNow(): Promise<ConfirmChannel> {
-    if (!this.url) throw new Error('RABBITMQ_URL is not set');
+    if (!this.url)
+      throw new Error('RABBITMQ_URL is not set and no FEEDBACK_RABBITMQ_HOST is configured');
     const open = this.opening ?? this.open();
     this.opening = open;
     try {

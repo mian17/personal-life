@@ -27,8 +27,8 @@ const REQUEST_BUDGET: RateLimitOptions = {
  * security headers, the JWT guard, the request budget and the whitelisting
  * validation pipe. Boot fails closed (`SPEC-feedback-service` Security): verifier
  * config is required up front, so a half-configured service never starts serving.
- * `FEEDBACK_DB_URL` is enforced by `AppModule` and `FEEDBACK_MASTER_KEY` by
- * `KeysModule`'s key factory.
+ * `FEEDBACK_DB_URL`, or the `FEEDBACK_DB_*` parts it is built from, is enforced by
+ * `AppModule`, and `FEEDBACK_MASTER_KEY` by `KeysModule`'s key factory.
  */
 export function createApp(): Promise<INestApplication> {
   resolveVerifierConfig(VERIFIER_ENV);
