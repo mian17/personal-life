@@ -3,7 +3,13 @@ import { SESSION_COOKIE } from '@/lib/auth/cookies';
 import { sessionStore } from '@/lib/auth/session-store';
 import { decideGate } from '@/lib/auth/gate';
 import { absoluteUrl } from '@/lib/auth/origin';
-import { bucketChargeFor, rateLimiter, type RateLimitRule } from '@/lib/auth/rate-limit';
+import { trustsForwardedHeaders } from '@/lib/auth/env';
+import {
+  bucketChargeFor,
+  clientAddressFrom,
+  rateLimiter,
+  type RateLimitRule,
+} from '@/lib/auth/rate-limit';
 
 /**
  * Three concerns run here, cheapest first:
@@ -12,7 +18,9 @@ import { bucketChargeFor, rateLimiter, type RateLimitRule } from '@/lib/auth/rat
  *     read (`lib/auth/rate-limit.ts`). `/auth/*` is unauthenticated, so that is
  *     the bucket an anonymous client can aim at; writes cost real work.
  *  1. ACCESS (Tailscale) — unchanged semantics: only the owner's device may
- *     reach the app. It never establishes identity.
+ *     reach the app. It never establishes identity. Forwarded headers say who the
+ *     caller is only when `TRUST_PROXY` says a proxy set them, so without the flag
+ *     this gate reads nothing the client sent and identity is the only gate left.
  *  2. IDENTITY (IdP) — a valid app session (from the Task 7 code+PKCE flow) is
  *     required; otherwise the user is sent to start the login dance. Identity
  *     comes only from the IdP-backed session.
@@ -33,11 +41,16 @@ import { bucketChargeFor, rateLimiter, type RateLimitRule } from '@/lib/auth/rat
 export async function proxy(req: NextRequest) {
   const session = await sessionStore.get(req.cookies.get(SESSION_COOKIE)?.value);
   const hasValidSession = Boolean(session);
+  // The one question the header trust turns on: is there a proxy in front of this
+  // process, or is the caller describing itself? Unset — the default — means
+  // nothing below reads a forwarded header as fact.
+  const trustForwardedHeaders = trustsForwardedHeaders();
 
   const charge = bucketChargeFor({
     pathname: req.nextUrl.pathname,
     method: req.method,
     validSessionId: session?.id,
+    clientAddress: clientAddressFrom(req.headers.get('x-forwarded-for'), trustForwardedHeaders),
   });
   if (charge && (await rateLimiter.spend(charge.key, charge.rule)) === 'blocked') {
     return tooManyRequests(charge.rule);
@@ -51,6 +64,7 @@ export async function proxy(req: NextRequest) {
 
   const decision = decideGate({
     accessGate: !devStack,
+    trustForwardedHeaders,
     pathname: req.nextUrl.pathname,
     hasForwardedHost: req.headers.has('x-forwarded-host'),
     tailscaleLogin: req.headers.get('tailscale-user-login'),

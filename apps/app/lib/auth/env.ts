@@ -36,6 +36,21 @@ export function getIdpIssuer(env: AuthEnvSource = process.env): string {
   return env.IDP_ISSUER ?? 'http://127.0.0.1:3003';
 }
 
+/**
+ * Whether a TLS-terminating proxy sits in front of this app, so forwarded
+ * headers (`x-forwarded-host`, `tailscale-user-login`, `x-forwarded-for`) may be
+ * believed. Default false: with nothing in front of the app, a caller sending
+ * those headers is describing itself, not the request.
+ *
+ * The name is shared on purpose — `apps/idp/src/config/trusted-proxy.ts` reads
+ * the same `TRUST_PROXY`, so both ends of the chain agree on whether forwarded
+ * headers are real. No deploy sets it by default, and no code here needs it set.
+ */
+export function trustsForwardedHeaders(env: AuthEnvSource = process.env): boolean {
+  const flag = env.TRUST_PROXY?.trim();
+  return flag === '1' || flag === 'true';
+}
+
 function requireAbsoluteUrl(name: string, value: string): URL {
   let url: URL;
   try {

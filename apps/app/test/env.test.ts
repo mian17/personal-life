@@ -1,4 +1,10 @@
-import { getAuthEnv, getIdpIssuer, validateAuthEnv, type AuthEnv } from '@/lib/auth/env';
+import {
+  getAuthEnv,
+  getIdpIssuer,
+  trustsForwardedHeaders,
+  validateAuthEnv,
+  type AuthEnv,
+} from '@/lib/auth/env';
 
 const baseEnv = { NODE_ENV: 'development' };
 const valid: AuthEnv = {
@@ -19,12 +25,14 @@ describe('getAuthEnv', () => {
   });
 
   it('canonicalizes a loopback redirect URI to localhost (the host Next normalizes to)', () => {
-    expect(getAuthEnv({ ...baseEnv, OIDC_APP_REDIRECT_URI: 'http://127.0.0.1:3000/auth/callback' }).redirectUri).toBe(
-      'http://localhost:3000/auth/callback',
-    );
-    expect(getAuthEnv({ ...baseEnv, OIDC_APP_REDIRECT_URI: 'http://[::1]:3000/auth/callback' }).redirectUri).toBe(
-      'http://localhost:3000/auth/callback',
-    );
+    expect(
+      getAuthEnv({ ...baseEnv, OIDC_APP_REDIRECT_URI: 'http://127.0.0.1:3000/auth/callback' })
+        .redirectUri,
+    ).toBe('http://localhost:3000/auth/callback');
+    expect(
+      getAuthEnv({ ...baseEnv, OIDC_APP_REDIRECT_URI: 'http://[::1]:3000/auth/callback' })
+        .redirectUri,
+    ).toBe('http://localhost:3000/auth/callback');
   });
 
   it('leaves a non-loopback redirect URI byte-identical (production/Tailscale)', () => {
@@ -114,5 +122,17 @@ describe('getIdpIssuer', () => {
     expect(getIdpIssuer({ IDP_ISSUER: 'https://host.example.ts.net:8443' })).toBe(
       'https://host.example.ts.net:8443',
     );
+  });
+});
+
+describe('trustsForwardedHeaders', () => {
+  it('is off unless TRUST_PROXY opts in (the code default)', () => {
+    expect(trustsForwardedHeaders({})).toBe(false);
+    expect(trustsForwardedHeaders({ TRUST_PROXY: '0' })).toBe(false);
+  });
+
+  it('accepts the two spellings a deploy may write', () => {
+    expect(trustsForwardedHeaders({ TRUST_PROXY: '1' })).toBe(true);
+    expect(trustsForwardedHeaders({ TRUST_PROXY: 'true' })).toBe(true);
   });
 });

@@ -3,7 +3,9 @@ import {
   InProcessRateLimiter,
   RedisRateLimiter,
   SHARED_SUBJECT,
+  WRITE_RATE_LIMIT,
   bucketChargeFor,
+  clientAddressFrom,
   createRateLimiter,
   type RateLimitRedisClient,
   type RateLimitRule,
@@ -12,12 +14,20 @@ import {
 /**
  * The limiter's contract, from both ends. `bucketChargeFor` decides *what* a
  * request costs; the two backends decide whether the bucket is spent. The case
- * that matters is the last one in each block: request `limit + 1` must be
+ * that matters is in each backend's block: request `limit + 1` must be
  * `blocked`, or the limiter is decoration.
  */
 
 /** Three requests per minute, so one test can exhaust a window. */
 const threePerMinute: RateLimitRule = { scope: 'write', limit: 3, windowMs: 60_000 };
+
+/** A write from the browser, proved by its session and no address. */
+const sessionWrite = {
+  pathname: '/meals',
+  method: 'POST',
+  validSessionId: 'sess-1',
+  clientAddress: undefined as string | undefined,
+};
 
 /** Spends a bucket `times` over, returning the verdicts in order. */
 async function spendTimes(
@@ -33,28 +43,57 @@ async function spendTimes(
 describe('bucketChargeFor', () => {
   it('charges the unauthenticated login surface to the strict bucket', () => {
     expect(
-      bucketChargeFor({ pathname: '/auth/callback', method: 'GET', validSessionId: undefined }),
+      bucketChargeFor({
+        pathname: '/auth/callback',
+        method: 'GET',
+        validSessionId: undefined,
+        clientAddress: undefined,
+      }),
     ).toEqual({ key: `app:rl:auth:${SHARED_SUBJECT}`, rule: AUTH_RATE_LIMIT });
   });
 
   it('charges a write to the session that proved it', () => {
-    expect(
-      bucketChargeFor({ pathname: '/meals', method: 'POST', validSessionId: 'sess-1' }),
-    ).toEqual({ key: 'app:rl:write:sess-1', rule: expect.objectContaining({ scope: 'write' }) });
+    expect(bucketChargeFor(sessionWrite)).toEqual({
+      key: 'app:rl:write:sess-1',
+      rule: WRITE_RATE_LIMIT,
+    });
   });
 
   it('never lets two sessions share a write bucket', () => {
-    const first = bucketChargeFor({ pathname: '/meals', method: 'POST', validSessionId: 'a' });
-    const second = bucketChargeFor({ pathname: '/meals', method: 'POST', validSessionId: 'b' });
-    expect(first?.key).not.toBe(second?.key);
+    const other = bucketChargeFor({ ...sessionWrite, validSessionId: 'sess-2' });
+    expect(other?.key).not.toBe(bucketChargeFor(sessionWrite)?.key);
+  });
+
+  it('keys unauthenticated traffic on the address only when a proxy supplied one', () => {
+    expect(
+      bucketChargeFor({
+        pathname: '/auth/login',
+        method: 'GET',
+        validSessionId: undefined,
+        clientAddress: '203.0.113.7',
+      })?.key,
+    ).toBe('app:rl:auth:203.0.113.7');
   });
 
   it('leaves reads uncharged (the limiter is for work, not page views)', () => {
     for (const method of ['GET', 'HEAD', 'OPTIONS']) {
-      expect(bucketChargeFor({ pathname: '/meals', method, validSessionId: 'sess-1' })).toBe(
-        undefined,
-      );
+      expect(bucketChargeFor({ ...sessionWrite, pathname: '/meals', method })).toBe(undefined);
     }
+  });
+});
+
+describe('clientAddressFrom', () => {
+  it('reads the first hop when a trusted proxy set the header', () => {
+    expect(clientAddressFrom('203.0.113.7, 10.0.0.1', true)).toBe('203.0.113.7');
+  });
+
+  it('ignores the header without the trusted-proxy flag, so it cannot be rotated for a fresh bucket', () => {
+    expect(clientAddressFrom('203.0.113.7', false)).toBe(undefined);
+  });
+
+  it('answers nothing when the header is missing or empty', () => {
+    expect(clientAddressFrom(null, true)).toBe(undefined);
+    expect(clientAddressFrom('', true)).toBe(undefined);
   });
 });
 

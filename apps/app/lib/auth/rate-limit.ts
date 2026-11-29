@@ -49,6 +49,8 @@ export interface LimiterRequest {
   method: string;
   /** The id of the session the request proved — never a cookie value the store rejected. */
   validSessionId: string | undefined;
+  /** The client address, filled only when a trusted proxy supplied it (`clientAddressFrom`). */
+  clientAddress: string | undefined;
 }
 
 /** The bucket a request spends: the counter it increments and the rule that bounds it. */
@@ -59,9 +61,24 @@ export interface BucketCharge {
 
 /** The bucket one request spends. A read spends none, so it answers `undefined`. */
 export function bucketChargeFor(request: LimiterRequest): BucketCharge | undefined {
-  if (isLoginPath(request.pathname)) return bucketCharge(AUTH_RATE_LIMIT, request.validSessionId);
-  if (isWriteMethod(request.method)) return bucketCharge(WRITE_RATE_LIMIT, request.validSessionId);
+  if (isLoginPath(request.pathname)) return bucketCharge(AUTH_RATE_LIMIT, request);
+  if (isWriteMethod(request.method)) return bucketCharge(WRITE_RATE_LIMIT, request);
   return undefined;
+}
+
+/**
+ * The address a bucket may be keyed on: the first hop of `x-forwarded-for`, and
+ * only when a trusted proxy is the one setting that header (`TRUST_PROXY`).
+ * Otherwise the value is the caller's own claim, which would be a fresh bucket
+ * per request — so this answers `undefined` and that traffic shares one bucket.
+ */
+export function clientAddressFrom(
+  forwardedFor: string | null,
+  trustForwardedHeaders: boolean,
+): string | undefined {
+  if (!trustForwardedHeaders) return undefined;
+  const firstHop = forwardedFor?.split(',')[0]?.trim();
+  return firstHop === '' ? undefined : firstHop;
 }
 
 function isLoginPath(pathname: string): boolean {
@@ -74,8 +91,8 @@ function isWriteMethod(method: string): boolean {
 }
 
 /** `app:rl:<scope>:<subject>` — two scopes never share a counter, and neither do two subjects. */
-function bucketCharge(rule: RateLimitRule, validSessionId: string | undefined): BucketCharge {
-  const subject = validSessionId ?? SHARED_SUBJECT;
+function bucketCharge(rule: RateLimitRule, request: LimiterRequest): BucketCharge {
+  const subject = request.validSessionId ?? request.clientAddress ?? SHARED_SUBJECT;
   return { key: `app:rl:${rule.scope}:${subject}`, rule };
 }
 
