@@ -1,16 +1,21 @@
-# Version updates are deliberately disabled: a pull-request limit of zero turns the
-# scheduled bump engine off for both ecosystems. Do not raise it. Routine PRs from
+# npm version updates are deliberately disabled: a pull-request limit of zero
+# turns the scheduled bump engine off for that ecosystem. Routine npm PRs from
 # this file carried no CVE and only added review load.
+#
+# github-actions is the exception, and stays on. Every `uses:` line is pinned to a
+# full commit SHA, so nothing else would ever move it: a weekly PR rewriting one
+# SHA and its `# vX.Y.Z` comment is the only path a pinned action has to an
+# update, and the limit keeps exactly one such PR in flight.
 #
 # Dependabot *security* updates are a separate repository setting (Settings -> Code
 # security -> Dependabot alerts + Dependabot security updates). This file and its
-# limit do not affect them; they keep opening PRs for known advisories.
+# limits do not affect them; they keep opening PRs for known advisories.
 #
-# Dependency freshness is covered instead by `npm run audit:gate`, which audits the
-# full tree including devDependencies, plus `.github/audit-allowlist.json` for the
+# npm freshness is covered instead by `npm run audit:gate`, which audits the full
+# tree including devDependencies, plus `.github/audit-allowlist.json` for the
 # advisories that cannot be fixed, each with a `reviewBy` deadline.
 #
-# `schedule` stays because it is schema-required even with the limit at 0.
+# `schedule` stays on both because it is schema-required.
 version: 2
 updates:
   - package-ecosystem: npm
@@ -23,4 +28,4 @@ updates:
     directory: '/'
     schedule:
       interval: weekly
-    open-pull-requests-limit: 0
+    open-pull-requests-limit: 1
