@@ -4,10 +4,12 @@ dist/
 *.tsbuildinfo
 data/
 *.log
-.env
-.env.local
-.env.development
-.env.development.local
+# Environment and credential files; only the two tracked examples are repository content
+.env*
+*.env
+credentials.json
+!.env.example
+!.env.development.example
 .playwright-cli/
 backup/
 *.db
