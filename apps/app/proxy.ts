@@ -1,4 +1,10 @@
 import { NextResponse, type NextRequest } from 'next/server';
+import {
+  CONTENT_SECURITY_POLICY_HEADER,
+  SCRIPT_NONCE_HEADER,
+  contentSecurityPolicy,
+  newScriptNonce,
+} from '@/lib/auth/csp-nonce';
 import { SESSION_COOKIE } from '@/lib/auth/cookies';
 import { sessionStore } from '@/lib/auth/session-store';
 import { decideGate } from '@/lib/auth/gate';
@@ -12,7 +18,7 @@ import {
 } from '@/lib/auth/rate-limit';
 
 /**
- * Three concerns run here, cheapest first:
+ * Four concerns run here, cheapest first:
  *
  *  0. RATE — an exhausted bucket is answered with 429 before anything else is
  *     read (`lib/auth/rate-limit.ts`). `/auth/*` is unauthenticated, so that is
@@ -24,6 +30,9 @@ import {
  *  2. IDENTITY (IdP) — a valid app session (from the Task 7 code+PKCE flow) is
  *     required; otherwise the user is sent to start the login dance. Identity
  *     comes only from the IdP-backed session.
+ *  3. HEADERS — the CSP is emitted on the response that carries a document, here
+ *     rather than in `next.config.mjs`, because its `script-src` names a nonce
+ *     that does not exist until a request does.
  *
  * Runs on the Node.js runtime. With `REDIS_URL` unset it reads the same
  * in-process session store the callback route writes to (they share
@@ -88,7 +97,26 @@ export async function proxy(req: NextRequest) {
     }
     return NextResponse.redirect(login);
   }
-  return NextResponse.next();
+  return serveDocument(req);
+}
+
+/**
+ * Hand the request on under this response's policy. The nonce rides both ways on
+ * purpose: the request header is what `layout.tsx` reads to stamp its inline
+ * script, and the response header is what the browser enforces. Next parses the
+ * CSP header from the request too, so the scripts it emits carry the same nonce.
+ */
+function serveDocument(req: NextRequest): NextResponse {
+  const scriptNonce = newScriptNonce();
+  const policy = contentSecurityPolicy(scriptNonce);
+
+  const requestHeaders = new Headers(req.headers);
+  requestHeaders.set(SCRIPT_NONCE_HEADER, scriptNonce);
+  requestHeaders.set(CONTENT_SECURITY_POLICY_HEADER, policy);
+
+  const response = NextResponse.next({ request: { headers: requestHeaders } });
+  response.headers.set(CONTENT_SECURITY_POLICY_HEADER, policy);
+  return response;
 }
 
 /** The one answer an exhausted bucket gets; `Retry-After` is the whole window, in seconds. */

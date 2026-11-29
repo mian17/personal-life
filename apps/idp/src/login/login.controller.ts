@@ -6,6 +6,7 @@ import { GENERIC_LOGIN_ERROR } from './credentials.js';
 import { SESSION_COOKIE, readSessionToken, sessionCookieOptions } from './cookies.js';
 import { secureCookie } from './dev-stack.js';
 import { homePage, loginPage, logoutPage } from './login.view.js';
+import { newNonce, publishNonce } from '../config/csp-nonce.js';
 import { LOGIN_BUDGET } from '../limits/request-budgets.js';
 import { PasswordGate, refuseLockedOut } from './password-gate.js';
 import { OidcAdapterService } from '../oidc/adapter/oidc-adapter.service.js';
@@ -53,7 +54,9 @@ export class LoginController {
    */
   @Get('logout')
   showLogoutLanding(@Res() res: Response) {
-    res.type('html').status(200).send(logoutPage());
+    const scriptNonce = newNonce();
+    publishNonce(res, scriptNonce);
+    res.type('html').status(200).send(logoutPage(scriptNonce));
   }
 
   @Post('logout')
