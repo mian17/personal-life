@@ -94,9 +94,9 @@ describe('per-route PWA manifests', () => {
    */
   it('paints the browser chrome on the §2 ground in both schemes', () => {
     const layout = fs.readFileSync(path.join(__dirname, '..', 'app', 'layout.tsx'), 'utf8');
-    const themeColors = [...layout.matchAll(/\(prefers-color-scheme: (\w+)\)', color: '(#[\da-f]{6})'/g)].map(
-      ([, scheme, colour]) => [scheme, colour],
-    );
+    const themeColors = [
+      ...layout.matchAll(/\(prefers-color-scheme: (\w+)\)', color: '(#[\da-f]{6})'/g),
+    ].map(([, scheme, colour]) => [scheme, colour]);
 
     expect(themeColors).toEqual([
       ['light', '#f4f4f1'],
@@ -130,7 +130,9 @@ describe('per-route PWA manifests', () => {
       'icon-pomodoro.png',
       'icon-meditation.png',
     ];
-    const bodies = files.map((file) => fs.readFileSync(path.join(publicDir, file)).toString('base64'));
+    const bodies = files.map((file) =>
+      fs.readFileSync(path.join(publicDir, file)).toString('base64'),
+    );
     expect(new Set(bodies).size).toBe(files.length);
   });
 
