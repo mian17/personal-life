@@ -3,7 +3,9 @@
 # Build context is repo root so the npm workspace (@life/shared, @life/crypto,
 # @life/cache) is available. Mirrors apps/note-service/Dockerfile: meditation-service
 # stores its rows in SQLite, so the native build toolchain stays in the image.
-FROM node:24-bookworm-slim AS build
+# Base image `node:24-bookworm-slim`, pinned by digest: the tag is a movable pointer,
+# the digest is what every runtime layer below is built on.
+FROM node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 WORKDIR /repo
 RUN apt-get update \
   && apt-get install -y --no-install-recommends g++ make python3 \
@@ -33,7 +35,7 @@ RUN npm run build -w @life/shared \
  && npm run build -w @life/meditation-service \
  && npm prune --omit=dev
 
-FROM node:24-bookworm-slim AS runtime
+FROM node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS runtime
 ENV NODE_ENV=production \
     PORT=3109 \
     HOST=0.0.0.0 \

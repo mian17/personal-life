@@ -447,8 +447,12 @@ services:
   # persisted session store; the six others are unpersisted read-through caches. Internal
   # network only — NO published host ports. See README "Auth model" and
   # Redis wiring decisions: tasks/plan-redis.md (removed in d1f54c9; see git history).
+  #
+  # Every image in this file is pinned by `@sha256:` digest and never by a tag
+  # alone: a tag is a movable pointer, and the comment beside each digest names
+  # the tag it was resolved from.
   redis-app:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     command: redis-server --appendonly yes
     volumes:
       - redis-app-data:/data
@@ -463,7 +467,7 @@ services:
     restart: unless-stopped
 
   redis-idp:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only. `--save ""` disables the image's default RDB snapshot points
     # (without it the cached argon2 hash would still land in /data/dump.rdb, a
     # second disk) and `--appendonly no` forces AOF off: nothing durable is
@@ -491,7 +495,7 @@ services:
     restart: unless-stopped
 
   redis-note:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only. `--save ""` + `--appendonly no` turn off both RDB and AOF: note
     # content must not hit a second disk, and the image's default snapshot points
     # would otherwise write it to /data/dump.rdb. See compose decision 6.
@@ -518,7 +522,7 @@ services:
     restart: unless-stopped
 
   redis-tags:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only, owned by tags-service (one instance per service, intent decision 3).
     # `--save ""` + `--appendonly no` turn off both RDB and AOF: tag ciphertext must
     # not hit a second disk, and the image's default snapshot points would otherwise
@@ -546,7 +550,7 @@ services:
     restart: unless-stopped
 
   redis-todo:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only, owned by todo-service (one instance per service, intent decision 3).
     # `--save ""` + `--appendonly no` turn off both RDB and AOF: todo ciphertext must
     # not hit a second disk, and the image's default snapshot points would otherwise
@@ -582,7 +586,7 @@ services:
   # `redis-feedback` stays internal-only, like the other Redis instances above.
   # Contract: docs/specs/SPEC-feedback-infra.md "compose.yaml additions" (d1f54c9^).
   postgres-feedback:
-    image: postgres:17-alpine
+    image: postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73 # postgres:17-alpine
     environment:
       POSTGRES_DB: feedback
       POSTGRES_USER: feedback
@@ -605,7 +609,7 @@ services:
     restart: unless-stopped
 
   rabbitmq-feedback:
-    image: rabbitmq:4.1-alpine
+    image: rabbitmq@sha256:fcd602f88d39dc36862b93d1e2bb7ad7a5e7277fde66c2fd697fe213f2c1ebec # rabbitmq:4.1-alpine
     environment:
       RABBITMQ_DEFAULT_USER: ${FEEDBACK_RABBITMQ_USER:-feedback}
       # Fail-fast, like POSTGRES_PASSWORD.
@@ -627,7 +631,7 @@ services:
     restart: unless-stopped
 
   redis-feedback:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only, owned by feedback-service (one instance per service, intent
     # decision 3, lesson 0011). `--save ""` + `--appendonly no` turn off both RDB
     # and AOF: feedback ciphertext must not hit a second disk, and the image's
@@ -657,7 +661,7 @@ services:
     restart: unless-stopped
 
   redis-meal:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only, owned by meal-service (one instance per service, intent decision 3).
     # `--save ""` + `--appendonly no` turn off both RDB and AOF: meal ciphertext must
     # not hit a second disk, and the image's default snapshot points would otherwise
@@ -685,7 +689,7 @@ services:
     restart: unless-stopped
 
   redis-focus:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only, owned by focus-service (one instance per service). `--save ""` +
     # `--appendonly no` turn off both RDB and AOF: the cached rows never hit a
     # second disk, and the image's default snapshot points would otherwise write
@@ -715,7 +719,7 @@ services:
     restart: unless-stopped
 
   redis-meditation:
-    image: redis:8-alpine
+    image: redis@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483 # redis:8-alpine
     # Cache only, owned by meditation-service (one instance per service). `--save ""`
     # + `--appendonly no` turn off both RDB and AOF: the cached rows never hit a
     # second disk, and the image's default snapshot points would otherwise write
