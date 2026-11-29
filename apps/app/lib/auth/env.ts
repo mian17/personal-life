@@ -37,10 +37,14 @@ export function getIdpIssuer(env: AuthEnvSource = process.env): string {
 }
 
 /**
- * Whether a TLS-terminating proxy sits in front of this app, so forwarded
- * headers (`x-forwarded-host`, `tailscale-user-login`, `x-forwarded-for`) may be
- * believed. Default false: with nothing in front of the app, a caller sending
+ * Whether a TLS-terminating proxy sits in front of this app, so the forwarded
+ * headers that decide *access* (`x-forwarded-host`, `tailscale-user-login`) may
+ * be believed. Default false: with nothing in front of the app, a caller sending
  * those headers is describing itself, not the request.
+ *
+ * `x-forwarded-for` is not gated by this flag, because it decides no access: the
+ * limiter keys buckets on it (`rate-limit.ts`), where a forged value buys the
+ * forger a bucket of its own and never another caller's budget.
  *
  * The name is shared on purpose — `apps/idp/src/config/trusted-proxy.ts` reads
  * the same `TRUST_PROXY`, so both ends of the chain agree on whether forwarded

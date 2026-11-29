@@ -431,6 +431,12 @@ services:
       # all. Both fail closed: an empty `OWNER_LOGIN` refuses every request, and an
       # unset `TRUST_PROXY` means `x-forwarded-host` and `tailscale-user-login` are
       # ignored instead of trusted.
+      #
+      # Rate limiting does not wait for that flag. `/auth/*` buckets are keyed on
+      # the `x-forwarded-for` this stack's proxy writes, so a flood spends its own
+      # allowance and never the owner's — and a forged value only buys the forger a
+      # bucket. Port 3002 is published on host loopback, so the proxy is the only
+      # way in and the only writer of that header.
       OWNER_LOGIN: ${OWNER_LOGIN:-}
       TRUST_PROXY: ${TRUST_PROXY:-}
       # Session store + cross-replica refresh lock (fail-closed). Injected here;

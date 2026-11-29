@@ -11,6 +11,7 @@ import { decideGate } from '@/lib/auth/gate';
 import { absoluteUrl } from '@/lib/auth/origin';
 import { trustsForwardedHeaders } from '@/lib/auth/env';
 import {
+  allowsSharedBucket,
   bucketChargeFor,
   clientAddressFrom,
   rateLimiter,
@@ -22,7 +23,9 @@ import {
  *
  *  0. RATE — an exhausted bucket is answered with 429 before anything else is
  *     read (`lib/auth/rate-limit.ts`). `/auth/*` is unauthenticated, so that is
- *     the bucket an anonymous client can aim at; writes cost real work.
+ *     the bucket an anonymous client can aim at; writes cost real work. Each
+ *     caller spends its own bucket, keyed on the address it reports, so a flood
+ *     spends the flood's budget and never the owner's.
  *  1. ACCESS (Tailscale) — unchanged semantics: only the owner's device may
  *     reach the app. It never establishes identity. Forwarded headers say who the
  *     caller is only when `TRUST_PROXY` says a proxy set them, so without the flag
@@ -52,24 +55,31 @@ export async function proxy(req: NextRequest) {
   const hasValidSession = Boolean(session);
   // The one question the header trust turns on: is there a proxy in front of this
   // process, or is the caller describing itself? Unset — the default — means
-  // nothing below reads a forwarded header as fact.
+  // nothing below reads a forwarded header as fact. The limiter reads the reported
+  // address either way: a bucket key is not an access decision, and one bucket for
+  // every anonymous caller is how one attacker holds the login door.
   const trustForwardedHeaders = trustsForwardedHeaders();
-
-  const charge = bucketChargeFor({
-    pathname: req.nextUrl.pathname,
-    method: req.method,
-    validSessionId: session?.id,
-    clientAddress: clientAddressFrom(req.headers.get('x-forwarded-for'), trustForwardedHeaders),
-  });
-  if (charge && (await rateLimiter.spend(charge.key, charge.rule)) === 'blocked') {
-    return tooManyRequests(charge.rule);
-  }
 
   // The single dev-stack switch: it skips the ACCESS gate here and is passed as
   // the cookie `secure` flag by every route handler that writes one. Set ONLY on
   // a dev command line (`dev`, `dev:build`), never in a deployed service's
   // environment — a leaked flag would drop the Tailscale gate (identity stays).
   const devStack = process.env.APP_DEV_SKIP_ACCESS_GATE === '1';
+
+  const bucketDecision = bucketChargeFor({
+    pathname: req.nextUrl.pathname,
+    method: req.method,
+    validSessionId: session?.id,
+    clientAddress: clientAddressFrom(req.headers.get('x-forwarded-for')),
+    localStack: allowsSharedBucket(),
+  });
+  if (bucketDecision.kind === 'refuse') return unattributable();
+  if (
+    bucketDecision.kind === 'spend' &&
+    (await rateLimiter.spend(bucketDecision.key, bucketDecision.rule)) === 'blocked'
+  ) {
+    return tooManyRequests(bucketDecision.rule);
+  }
 
   const decision = decideGate({
     accessGate: !devStack,
@@ -124,6 +134,18 @@ function tooManyRequests(rule: RateLimitRule): NextResponse {
   return new NextResponse('Too Many Requests', {
     status: 429,
     headers: { 'Retry-After': String(Math.ceil(rule.windowMs / 1000)) },
+  });
+}
+
+/**
+ * The answer to a request a deployment cannot attribute: no proved session, and no
+ * address reported. 503 rather than a shared bucket — the shared bucket is exactly
+ * what let one caller spend another's budget — and a status no one plans for, so a
+ * deployment that lost its proxy is noticed on its first request.
+ */
+function unattributable(): NextResponse {
+  return new NextResponse('Service Unavailable: no client address to rate-limit on', {
+    status: 503,
   });
 }
 
