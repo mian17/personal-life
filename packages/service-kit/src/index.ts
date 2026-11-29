@@ -92,6 +92,11 @@ export {
   type OutboxOutcome,
   type PendingIntent,
 } from './outbox/outbox.service.js';
+export { OutboxOutcomeDto, OutboxOutcomesDto } from './outbox/outbox-delivery.dto.js';
+export {
+  OutboxDeliveryController,
+  type OwnerSwitchRevoker,
+} from './outbox/outbox-delivery.controller.js';
 export {
   OUTBOX_ERROR_MAX_CHARS,
   OUTBOX_POLL_INTERVAL_MS,

@@ -3,32 +3,20 @@ import {
   ServiceUnavailableException,
   Body,
   Controller,
-  Delete,
   Get,
   Headers,
   Logger,
   Post,
   Query,
 } from '@nestjs/common';
-import { Type } from 'class-transformer';
-import {
-  ArrayMaxSize,
-  ArrayNotEmpty,
-  IsArray,
-  IsBoolean,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  ValidateNested,
-} from 'class-validator';
+import { IsBoolean } from 'class-validator';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import {
   ORIGIN_GRANT_PATH,
-  OUTBOX_SWEEP_BATCH,
-  Principal,
+  OutboxDeliveryController,
   OutboxService,
-  type PendingIntent,
+  Principal,
 } from '@life/service-kit';
 import { MeditationTodoProducerService } from './meditation-todo/meditation-todo-producer.service.js';
 import type { MeditationTodoState } from './meditation-todo/meditation-todo-producer.service.js';
@@ -49,46 +37,6 @@ export class MeditationTodoStateDto {
   /** `true` turns the integration on, `false` revokes it — the same outcome as DELETE. */
   @IsBoolean()
   enabled: boolean;
-}
-
-/**
- * Body of `POST /api/meditation-todo/published` — what became of the intents the
- * caller was handed by `GET /api/meditation-todo/pending`.
- *
- * One body carries both outcomes on purpose: a batch whose rows partly succeeded
- * takes one round trip, and a row that failed learns *why* in the same write that
- * leaves it pending. The cap is the pending read's own batch constant, so no caller
- * can be asked to report on more rows than one read can have handed it.
- *
- * Field for field the same shape `MealTodoController` serves: the BFF's relay keys on
- * this pair, so the two copies may drift in nothing.
- */
-export class OutboxOutcomesDto {
-  @IsArray()
-  @ArrayNotEmpty()
-  @ArrayMaxSize(OUTBOX_SWEEP_BATCH)
-  @ValidateNested({ each: true })
-  @Type(() => OutboxOutcomeDto)
-  records: OutboxOutcomeDto[];
-}
-
-/**
- * One row's outcome. `id` is this service's delivery id, never a todo id.
- *
- * `published: false` means the caller attempted delivery and it did not take: the row
- * stays pending with `lastError` as the reason.
- */
-export class OutboxOutcomeDto {
-  @IsString()
-  @IsNotEmpty()
-  id: string;
-
-  @IsBoolean()
-  published: boolean;
-
-  @IsOptional()
-  @IsString()
-  lastError?: string;
 }
 
 /**
@@ -117,16 +65,22 @@ export class OutboxOutcomeDto {
  * `date` is a **required query**, never this service's clock: the day a task is owed
  * for is the client's (lesson 0019). A missing or malformed day is a 400 rather than a
  * guess, because a guess enqueues a task for a day the user is not on.
+ *
+ * The switch's delivery leg — `DELETE`, `GET pending`, `POST published` — is
+ * inherited from `OutboxDeliveryController`: those three serve the same contract in
+ * every producer service, so what this class adds is only what is meditation's.
  */
 @Controller('api/meditation-todo')
-export class MeditationTodoController {
+export class MeditationTodoController extends OutboxDeliveryController {
   private readonly logger = new Logger(MeditationTodoController.name);
 
   constructor(
-    private readonly producer: MeditationTodoProducerService,
-    private readonly outbox: OutboxService,
-    @InjectDataSource() private readonly dataSource: DataSource,
-  ) {}
+    protected readonly producer: MeditationTodoProducerService,
+    protected readonly outbox: OutboxService,
+    @InjectDataSource() protected readonly dataSource: DataSource,
+  ) {
+    super();
+  }
 
   /**
    * `GET /api/meditation-todo` — this owner's state: whether the integration is on, and
@@ -167,52 +121,6 @@ export class MeditationTodoController {
     await this.grantOwnOrigin(authorization);
     await this.enableForTheDay(principal.sub, day);
     return { enabled: true };
-  }
-
-  /** `DELETE /api/meditation-todo` — the explicit revoke spelling of `{enabled: false}`. */
-  @Delete()
-  async revoke(@Principal() principal: Principal): Promise<{ enabled: false }> {
-    await this.producer.revoke(principal.sub, this.dataSource.manager);
-    return { enabled: false };
-  }
-
-  /**
-   * `GET /api/meditation-todo/pending` — the intents this owner still owes, oldest
-   * first, at most `OUTBOX_SWEEP_BATCH` of them.
-   *
-   * This is the delivery leg's read. The BFF drains it with the user's own token,
-   * which is the only credential a grant names, so no service needs to hold a user
-   * credential to deliver. `payload` is the exact JSON body todo-service accepts,
-   * unreshaped. Owner-scoped from `@Principal()`, never a parameter.
-   *
-   * Nest matches by path segment, not declaration order, and there is no `:id` route
-   * on this controller at all — so `pending` and `published` can never be mistaken for
-   * an id here.
-   */
-  @Get('pending')
-  async pending(@Principal() principal: Principal): Promise<{ intents: PendingIntent[] }> {
-    return { intents: await this.outbox.pendingFor(principal.sub, OUTBOX_SWEEP_BATCH) };
-  }
-
-  /**
-   * `POST /api/meditation-todo/published` — record what became of a batch of intents.
-   *
-   * One call per batch, carrying both outcomes: a published row closes
-   * (`publishedAt = now`, `lastError = null`), a failed one stays pending with its
-   * reason on `lastError` and its `attempts` counter bumped. `attempts` is a diagnostic
-   * counter, never a retry limit — a case that must stop retrying is closed by
-   * publishing it with a reason (a todo-service 403, say).
-   *
-   * Every write is owner-scoped, so an id belonging to someone else is silently
-   * ignored rather than reported: whether that row exists is not this caller's
-   * business. Nothing but these three fields is writable through this route.
-   */
-  @Post('published')
-  async recordOutcomes(
-    @Principal() principal: Principal,
-    @Body() dto: OutboxOutcomesDto,
-  ): Promise<{ updated: number }> {
-    return { updated: await this.outbox.recordOutcomes(principal.sub, dto.records) };
   }
 
   /**
