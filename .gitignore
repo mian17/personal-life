@@ -33,3 +33,5 @@ __pycache__/
 # Coverage reports (local lcov for SonarQube; never committed)
 .coverage/
 .scannerwork/
+# Sonar hook scratch (per-service copies the local hook writes; never committed)
+**/.sonar-hook-scratch/
