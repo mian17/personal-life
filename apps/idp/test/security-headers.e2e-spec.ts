@@ -2,7 +2,6 @@ import type { INestApplication } from '@nestjs/common';
 import { rmSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
-import { IDP_PAGE_HEADERS } from '../src/config/page-policy.js';
 
 const TEST_DB = join(import.meta.dirname, 'test-idp-headers.db');
 const TEST_KEYS = join(import.meta.dirname, 'test-idp-headers-keys.json');
@@ -10,9 +9,18 @@ const TEST_KEYS = join(import.meta.dirname, 'test-idp-headers-keys.json');
 process.env.DB_PATH = TEST_DB;
 process.env.KEYS_PATH = TEST_KEYS;
 
-/** Every header the kernel stamps, as these pages must carry it. */
+/**
+ * The policy of a page that runs no script: `script-src 'self'` names no nonce,
+ * so an inline script injected into such a page still cannot run.
+ */
+const SCRIPTLESS_POLICY =
+  "default-src 'none'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/** The one page whose document carries an inline script, so the one that mints a nonce. */
+const LOGOUT_LANDING = '/logout';
+
+/** Every response the kernel hardens the same way, whichever page answers it. */
 const HARDENING_HEADERS: Record<string, string> = {
-  'content-security-policy': IDP_PAGE_HEADERS.contentSecurityPolicy!,
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
@@ -22,11 +30,14 @@ const HARDENING_HEADERS: Record<string, string> = {
 /** The responses the IdP produces, including the ones no route answers. */
 const RESPONSES: ReadonlyArray<[path: string, status: number]> = [
   ['/login', 200],
-  ['/logout', 200],
+  [LOGOUT_LANDING, 200],
   ['/', 302],
   ['/health/ready', 200],
   ['/no-such-route', 404],
 ];
+
+/** Every response above except the logout landing, which is the one that runs a script. */
+const SCRIPTLESS_RESPONSES = RESPONSES.filter(([path]) => path !== LOGOUT_LANDING);
 
 describe('Security headers (e2e)', () => {
   let app: INestApplication;
@@ -45,7 +56,7 @@ describe('Security headers (e2e)', () => {
     rmSync(TEST_KEYS, { force: true });
   });
 
-  it('carries the policy on the sign-in, home and logout pages', async () => {
+  it('carries the hardening headers on every response it produces, answered or not', async () => {
     for (const [path, expectedStatus] of RESPONSES) {
       const res = await request(app.getHttpServer()).get(path);
       expect(res.status).toBe(expectedStatus);
@@ -58,14 +69,25 @@ describe('Security headers (e2e)', () => {
     }
   });
 
-  it('lets the pages do the one thing they need and nothing more', () => {
-    const policy = IDP_PAGE_HEADERS.contentSecurityPolicy!;
-    // The logout landing auto-submits with an inline script.
-    expect(policy).toContain("script-src 'unsafe-inline'");
-    // The sign-in and sign-out forms post back to this origin.
-    expect(policy).toContain("form-action 'self'");
-    // Everything else stays shut: no external script, style, image or frame.
-    expect(policy).toContain("default-src 'none'");
-    expect(policy).toContain("frame-ancestors 'none'");
+  it('holds every page that runs no script to script-src self alone', async () => {
+    for (const [path] of SCRIPTLESS_RESPONSES) {
+      const res = await request(app.getHttpServer()).get(path);
+      expect(`${path} ${res.headers['content-security-policy']}`).toBe(
+        `${path} ${SCRIPTLESS_POLICY}`,
+      );
+    }
+  });
+
+  it('accepts the logout landing script by the nonce the page itself carries', async () => {
+    const res = await request(app.getHttpServer()).get(LOGOUT_LANDING);
+    expect(res.status).toBe(200);
+
+    const servedScriptNonce = res.text.match(/<script nonce="([^"]+)">/)?.[1] ?? '';
+    expect(servedScriptNonce).toMatch(/^[A-Za-z0-9+/]{22}==$/);
+
+    const policyNamingTheServedNonce =
+      `default-src 'none'; script-src 'self' 'nonce-${servedScriptNonce}'; ` +
+      `form-action 'self'; base-uri 'none'; frame-ancestors 'none'`;
+    expect(res.headers['content-security-policy']).toBe(policyNamingTheServedNonce);
   });
 });
