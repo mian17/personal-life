@@ -1,5 +1,5 @@
 /**
- * Guards the eight mechanical architecture rules in `scripts/arch-check.mjs`.
+ * Guards the nine mechanical architecture rules in `scripts/arch-check.mjs`.
  *
  * Rule 3 (one database per service) and rule 4 (the designated engine) judge the
  * topology on disk, so each is fed a throwaway worktree holding only the files
@@ -24,7 +24,11 @@
  * each case is a `git init` fixture: a tracked note under `docs/research/`, a tracked
  * handoff under `docs/handoffs/`, and a fixture tracking neither. It also reads the real
  * checkout, which proves the directories are gone from the index rather than merely
- * deleted on disk. The usage cases drive the script as a child process,
+ * deleted on disk. Rule 11 (a route segment that paints an accent ships its own
+ * manifest) is fed a segment layout that renders `<RouteLayout app="x">` — with no
+ * manifest declared, with a manifest missing on disk, and with a manifest whose icon
+ * is missing — plus the clean segment and the real checkout, which must be silent.
+ * The usage cases drive the script as a child process,
  * because exit code and stderr are what they assert.
  *
  * Run: npm run test:arch
@@ -45,6 +49,7 @@ import {
   checkEnvForwarding,
   checkNoSelfHostedRunners,
   checkProducerWritesDrain,
+  checkRouteSegmentsShipManifests,
   checkRunArtifactsAreUntracked,
   findCrossServiceFindings,
 } from './arch-check.mjs';
@@ -729,4 +734,89 @@ test('rule 10: a tree tracking neither directory is silent', () => {
 
 test('rule 10: today’s checkout tracks no run artifact', () => {
   assert.deepEqual(checkRunArtifactsAreUntracked(REPO), []);
+});
+
+/** One route segment: a layout that paints an accent and the manifest it declares, if any. */
+function segmentFixture({ segment, declaresManifest, manifest, icon }) {
+  const files = {
+    [`apps/app/app/${segment}/layout.tsx`]: [
+      "import { RouteLayout, routeLayoutMetadata } from '@life/app-kit';",
+      '',
+      ...(declaresManifest
+        ? [
+            `export const metadata = routeLayoutMetadata('/manifest-${segment}.json', 'X', '/icon-${segment}.png');`,
+          ]
+        : []),
+      '',
+      `export default function Layout() { return <RouteLayout app="${segment}" />; }`,
+      '',
+    ].join('\n'),
+  };
+  if (manifest !== undefined) {
+    files[`apps/app/public/manifest-${segment}.json`] = JSON.stringify({
+      icons: [{ src: `/icon-${segment}.png` }],
+    });
+  }
+  if (icon !== undefined) files[`apps/app/public/icon-${segment}.png`] = 'png';
+  return fixture(files);
+}
+
+test('rule 11: a segment that paints an accent but declares no manifest is a violation', () => {
+  const root = segmentFixture({ segment: 'x', declaresManifest: false });
+
+  try {
+    const findings = checkRouteSegmentsShipManifests(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 11);
+    assert.equal(findings[0].file, join('apps', 'app', 'app', 'x', 'layout.tsx'));
+    assert.equal(findings[0].line, 1);
+    assert.match(findings[0].message, /paints an accent but declares no manifest/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 11: a declared manifest that is not on disk is a violation', () => {
+  const root = segmentFixture({ segment: 'x', declaresManifest: true, icon: 'png' });
+
+  try {
+    const findings = checkRouteSegmentsShipManifests(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 11);
+    assert.match(findings[0].message, /\/manifest-x\.json, which is not in apps\/app\/public\//);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 11: a manifest whose declared icon is missing is a violation', () => {
+  const root = segmentFixture({ segment: 'x', declaresManifest: true, manifest: true });
+
+  try {
+    const findings = checkRouteSegmentsShipManifests(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 11);
+    assert.match(findings[0].message, /icon \/icon-x\.png is not in apps\/app\/public\//);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 11: a segment shipping its manifest and its icon is silent', () => {
+  const root = segmentFixture({
+    segment: 'x',
+    declaresManifest: true,
+    manifest: true,
+    icon: 'png',
+  });
+
+  try {
+    assert.deepEqual(checkRouteSegmentsShipManifests(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 11: today’s tree ships a manifest for every accent segment', () => {
+  assert.deepEqual(checkRouteSegmentsShipManifests(REPO), []);
 });
