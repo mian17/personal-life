@@ -56,7 +56,8 @@ const DEFAULTED_KEYS = [
   'XDG_CONFIG_HOME',
 ];
 
-const ENV_READ = /(?:\bprocess\.)?\benv\.([A-Z][A-Z0-9_]*)\b|(?:\bprocess\.)?\benv\[['"]([A-Z][A-Z0-9_]*)['"]\]/g;
+const ENV_READ =
+  /(?:\bprocess\.)?\benv\.([A-Z][A-Z0-9_]*)\b|(?:\bprocess\.)?\benv\[['"]([A-Z][A-Z0-9_]*)['"]\]/g;
 
 function sourceFiles(directory: string): string[] {
   return readdirSync(directory, { recursive: true, encoding: 'utf8' })
