@@ -20,6 +20,22 @@ process.env.DB_PATH = TEST_DB;
 const BASE_NODE_ENV = 'test';
 const KEY_ENV = 'TODO_VAPID_PUBLIC_KEY';
 
+/**
+ * A real endpoint shape. F-07's allowlist admits only the vendors that terminate
+ * Web Push, so every fixture names FCM: a made-up `.test` host is refused with a
+ * 400 now, and a case built on one would pass for a reason it was not written to
+ * prove.
+ */
+const ENDPOINT_ROOT = 'https://fcm.googleapis.com/fcm/send';
+const endpointFor = (name: string) => `${ENDPOINT_ROOT}/${name}`;
+
+/**
+ * A host shaped like a push service and owned by nobody. The policy refuses it,
+ * which is what stops the reminder sweep from becoming a probe of whatever host
+ * a client names.
+ */
+const UNOWNED_ENDPOINT = 'https://push-service.test/v2/token';
+
 const auth = (r: request.Test, token: string) => r.set('Authorization', `Bearer ${token}`);
 const body = (endpoint: string, p256dh = 'p256dh-a', auth = 'auth-a') => ({
   endpoint,
@@ -98,24 +114,34 @@ describe('Push subscriptions (e2e)', () => {
   });
 
   describe('POST /api/push/subscribe', () => {
+    it('refuses an endpoint no push service owns, so the sweep never POSTs to it', async () => {
+      const refused = await subscribe(body(UNOWNED_ENDPOINT)).expect(400);
+
+      expect(refused.body.message).toEqual([
+        expect.stringContaining('is not an allowlisted push service'),
+      ]);
+      expect(await count('user-a', UNOWNED_ENDPOINT)).toBe(0);
+    });
+
     it('rejects a malformed or extra-key body with 400', async () => {
-      const noKeys = await subscribe({ endpoint: 'https://push.test/1' }).expect(400);
+      const noKeys = await subscribe({ endpoint: endpointFor('no-keys') }).expect(400);
       expect(noKeys.status).toBe(400);
       const noEndpoint = await subscribe({ keys: { p256dh: 'p', auth: 'a' } }).expect(400);
       expect(noEndpoint.status).toBe(400);
-      const extraTopLevel = await subscribe({ ...body('https://push.test/2'), extra: true }).expect(
-        400,
-      );
+      const extraTopLevel = await subscribe({
+        ...body(endpointFor('extra-top-level')),
+        extra: true,
+      }).expect(400);
       expect(extraTopLevel.status).toBe(400);
       const extraKey = await subscribe({
-        endpoint: 'https://push.test/3',
+        endpoint: endpointFor('extra-key'),
         keys: { p256dh: 'p', auth: 'a', extra: 'x' },
       }).expect(400);
       expect(extraKey.status).toBe(400);
     });
 
     it('upserts scoped by (sub, endpoint): a repeat subscribe refreshes, never duplicates', async () => {
-      const endpoint = 'https://push.test/upsert';
+      const endpoint = endpointFor('upsert');
       await subscribe(body(endpoint, 'p1', 'a1')).expect(201);
       await subscribe(body(endpoint, 'p2', 'a2')).expect(201);
 
@@ -124,7 +150,7 @@ describe('Push subscriptions (e2e)', () => {
     });
 
     it('does not let a second sub overwrite a row shared by endpoint', async () => {
-      const endpoint = 'https://push.test/shared';
+      const endpoint = endpointFor('shared');
       await subscribe(body(endpoint, 'own-a', 'auth-a'), tokenA).expect(201);
       // Same endpoint, different owner: composite uniqueness gives B its own row.
       await subscribe(body(endpoint, 'own-b', 'auth-b'), tokenB).expect(201);
@@ -139,14 +165,16 @@ describe('Push subscriptions (e2e)', () => {
 
   describe('DELETE /api/push/subscribe', () => {
     it('is idempotent: an unknown endpoint still returns 200', async () => {
-      const first = await unsubscribe('https://push.test/never-subscribed').expect(200);
+      // Deliberately an unowned host: `PushUnsubscribeDto` is outside the endpoint
+      // policy, so a row stored before F-07 existed stays removable by its owner.
+      const first = await unsubscribe(UNOWNED_ENDPOINT).expect(200);
       expect(first.status).toBe(200);
-      const second = await unsubscribe('https://push.test/never-subscribed').expect(200);
+      const second = await unsubscribe(UNOWNED_ENDPOINT).expect(200);
       expect(second.status).toBe(200);
     });
 
     it("deletes only the caller's row and leaves a shared endpoint's other owner intact", async () => {
-      const endpoint = 'https://push.test/delete-shared';
+      const endpoint = endpointFor('delete-shared');
       await subscribe(body(endpoint, 'own-a', 'auth-a'), tokenA).expect(201);
       await subscribe(body(endpoint, 'own-b', 'auth-b'), tokenB).expect(201);
 

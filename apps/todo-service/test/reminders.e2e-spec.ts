@@ -40,6 +40,13 @@ const BASE_NODE_ENV = 'test';
 /** A due row in the past: the 09:00 national reminder is long gone. */
 const PAST_DUE = '2020-01-01';
 
+/**
+ * A real endpoint shape. F-07's allowlist admits only the vendors that terminate
+ * Web Push, so a stored endpoint that no vendor owns is not a row this service
+ * could ever have accepted through its own HTTP surface.
+ */
+const endpointFor = (name: string) => `https://fcm.googleapis.com/fcm/send/${name}`;
+
 class SpyingTodosCache extends TodosCache {
   readonly getThroughCalls: string[] = [];
   readonly bumps: string[] = [];
@@ -145,7 +152,7 @@ describe('Reminder sweep (e2e)', () => {
   };
 
   it('fires a due row once with the endpoint payload, clears it, and bumps generation', async () => {
-    const endpoint = 'https://push.test/one';
+    const endpoint = endpointFor('one');
     await subscribe(endpoint);
     const created = await todos.create(SUB, { title: 'Reminder title', dueDate: PAST_DUE });
     sender.calls.length = 0;
@@ -171,8 +178,8 @@ describe('Reminder sweep (e2e)', () => {
   });
 
   it('reads the DB directly: a sweep performs zero read-through cache reads', async () => {
-    await subscribe('https://push.one');
-    await subscribe('https://push.two');
+    await subscribe(endpointFor('read-one'));
+    await subscribe(endpointFor('read-two'));
     await todos.create(SUB, { title: 'no cache read', dueDate: PAST_DUE });
     cache.getThroughCalls.length = 0;
 
@@ -182,8 +189,8 @@ describe('Reminder sweep (e2e)', () => {
   });
 
   it('deletes exactly the endpoint the sender reports gone (410) and keeps the rest', async () => {
-    const dead = 'https://push.test/dead';
-    const alive = 'https://push.test/alive';
+    const dead = endpointFor('dead');
+    const alive = endpointFor('alive');
     await subscribe(dead);
     await subscribe(alive);
     sender.statuses.set(dead, 410);
@@ -201,7 +208,7 @@ describe('Reminder sweep (e2e)', () => {
   it('is a no-op when the VAPID keys are unset', async () => {
     delete process.env[VAPID_PUBLIC_KEY_ENV];
     delete process.env[VAPID_PRIVATE_KEY_ENV];
-    await subscribe('https://push.test/no-vapid');
+    await subscribe(endpointFor('no-vapid'));
     const created = await todos.create(SUB, { title: 'no vapid', dueDate: PAST_DUE });
     sender.calls.length = 0;
 
@@ -212,7 +219,7 @@ describe('Reminder sweep (e2e)', () => {
   });
 
   it('skips done and trashed rows', async () => {
-    await subscribe('https://push.test/skip');
+    await subscribe(endpointFor('skip'));
     const done = await todos.create(SUB, { title: 'done row', dueDate: PAST_DUE });
     await todos.update(SUB, done.id, { done: true });
     const trashed = await todos.create(SUB, { title: 'trashed row', dueDate: PAST_DUE });
