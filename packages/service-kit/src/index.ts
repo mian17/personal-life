@@ -39,10 +39,7 @@ export {
   type SecurityHeadersResponse,
 } from './headers/security-headers.js';
 export { RateLimitGuard, TOO_MANY_REQUESTS_MESSAGE } from './ratelimit/rate-limit.guard.js';
-export {
-  chooseCounter,
-  type RateLimitCounter,
-} from './ratelimit/rate-limit-counter.js';
+export { chooseCounter, type RateLimitCounter } from './ratelimit/rate-limit-counter.js';
 export {
   callerIdOf,
   rateLimitKey,

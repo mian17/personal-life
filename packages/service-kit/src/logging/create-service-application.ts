@@ -54,7 +54,13 @@ export async function createServiceApplication(
   module: IEntryNestModule,
   options: ServiceApplicationOptions = {},
 ): Promise<INestApplication> {
-  const { sqlitePath, verifierEnv, nestOptions, securityHeaders: headerChoice, rateLimit } = options;
+  const {
+    sqlitePath,
+    verifierEnv,
+    nestOptions,
+    securityHeaders: headerChoice,
+    rateLimit,
+  } = options;
   if (sqlitePath !== undefined) mkdirSync(dirname(sqlitePath), { recursive: true });
 
   const app = await NestFactory.create(module, { ...nestOptions, logger: new ServiceLogger() });

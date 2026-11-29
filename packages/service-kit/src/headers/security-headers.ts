@@ -51,7 +51,8 @@ export function securityHeaders(options: SecurityHeadersOptions = {}): SecurityH
 /** Every header that does not depend on the request, in one readable table. */
 function headersFor({ contentSecurityPolicy }: SecurityHeadersOptions): Record<string, string> {
   return {
-    'Content-Security-Policy': contentSecurityPolicy ?? "default-src 'none'; frame-ancestors 'none'",
+    'Content-Security-Policy':
+      contentSecurityPolicy ?? "default-src 'none'; frame-ancestors 'none'",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'X-Frame-Options': 'DENY',
