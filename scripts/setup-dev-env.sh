@@ -26,15 +26,18 @@ trap 'rm -f "$TEMPLATE"' EXIT
 # pick KEY -> value from the base checkout's .env.development, then .env.
 pick() {
   for f in "$BASE/.env.development" "$BASE/.env"; do
-    [ -f "$f" ] || continue
+    [[ -f "$f" ]] || continue
     v="$(grep -m1 "^$1=" "$f" | cut -d= -f2- || true)"
-    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+    [[ -n "$v" ]] && { printf '%s' "$v"; return 0; }
   done
   return 1
 }
 
 # secret_or_gen KEY -> pick, or generate 32 random bytes base64.
-secret_or_gen() { pick "$1" || openssl rand -base64 32; }
+secret_or_gen() {
+  local key="$1"
+  pick "$key" || openssl rand -base64 32
+}
 
 # Throwaway infra credentials for the dev pair (scripts/dev-infra.sh reads
 # these back and starts the containers with them). Random per generation:

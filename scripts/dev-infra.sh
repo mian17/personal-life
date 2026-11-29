@@ -29,13 +29,14 @@ PG_PORT=5433
 MQ_PORT=5673
 
 read_env() { # KEY -> value from the generated dev env, empty if absent
-  [ -f "$ENV_FILE" ] || return 0
-  sed -n "s/^$1=//p" "$ENV_FILE" | head -1
+  local key="$1"
+  [[ -f "$ENV_FILE" ]] || return 0
+  sed -n "s/^$key=//p" "$ENV_FILE" | head -1
 }
 
 PG_PASSWORD="$(read_env FEEDBACK_DB_PASSWORD)"
 MQ_PASSWORD="$(read_env FEEDBACK_RABBITMQ_PASSWORD)"
-if [ -z "$PG_PASSWORD" ] || [ -z "$MQ_PASSWORD" ]; then
+if [[ -z "$PG_PASSWORD" || -z "$MQ_PASSWORD" ]]; then
   echo "dev-infra: $ENV_FILE has no FEEDBACK_DB_PASSWORD / FEEDBACK_RABBITMQ_PASSWORD." >&2
   echo "  generate it first: bash scripts/setup-dev-env.sh" >&2
   exit 1
@@ -51,7 +52,7 @@ wait_ready() { # label, container, then the readiness command
   for _ in $(seq 1 "$READY_TRIES"); do
     if "$@" >/dev/null 2>&1; then return 0; fi
     # A crashed container never answers, so spend the budget only on one that runs.
-    if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]; then
+    if [[ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != "true" ]]; then
       echo "dev-infra: $container exited before it was ready" >&2
       docker logs --tail 30 "$container" >&2 || true
       return 1
@@ -64,7 +65,8 @@ wait_ready() { # label, container, then the readiness command
 }
 
 running() { # container name -> 0 if it is up
-  [ "$(docker inspect -f '{{.State.Running}}' "$1" 2>/dev/null)" = "true" ]
+  local name="$1"
+  [[ "$(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null)" = "true" ]]
 }
 
 up() {

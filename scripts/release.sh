@@ -100,15 +100,16 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 usage() { sed -n '2,/^set -euo pipefail/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; }
 
 require_version() {
-  [ -n "${1:-}" ] || refuse "no version given. Usage: npm run release -- 0.2.2"
-  [[ "$1" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "'$1' is not a version. Use <major>.<minor>.<patch>, e.g. 0.2.2"
-  printf '%s' "${1#v}"
+  local version="${1:-}"
+  [[ -n "$version" ]] || refuse "no version given. Usage: npm run release -- 0.2.2"
+  [[ "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]] || refuse "'$version' is not a version. Use <major>.<minor>.<patch>, e.g. 0.2.2"
+  printf '%s' "${version#v}"
 }
 
 require_clean_tree() {
   local dirty
   dirty=$(git status --porcelain)
-  [ -z "$dirty" ] || refuse "working tree is dirty; commit or stash first. Dirty paths:
+  [[ -z "$dirty" ]] || refuse "working tree is dirty; commit or stash first. Dirty paths:
 $dirty"
 }
 
@@ -116,7 +117,7 @@ require_head_is_ref() {
   local head ref_sha
   head=$(git rev-parse HEAD)
   ref_sha=$(git rev-parse --verify --quiet "$REF^{commit}") || refuse "$REF does not resolve to a commit. Fetch it first: git fetch origin --prune"
-  if [ "$head" != "$ref_sha" ]; then
+  if [[ "$head" != "$ref_sha" ]]; then
     refuse "HEAD is $head but $REF is $ref_sha. Tag the ref you ship: git pull --ff-only origin dev (or pass --ref <ref>)"
   fi
 }
@@ -127,15 +128,15 @@ require_new_tag() {
     refuse "$tag already exists at $local_sha. Pick the next version: git tag -l 'v*' | sort -V | tail -1"
   fi
   remote_line=$(git ls-remote --tags origin "refs/tags/$tag")
-  if [ -n "$remote_line" ]; then
+  if [[ -n "$remote_line" ]]; then
     remote_sha=$(printf '%s' "$remote_line" | awk '{print $1}')
     refuse "$tag already exists at $remote_sha (on origin; not fetched locally yet)"
   fi
 }
 
 require_notes() {
-  [ -f "$NOTES" ] || refuse "write the notes first: $NOTES"
-  [ -n "$(tr -d '[:space:]' <"$NOTES")" ] || refuse "write the notes first: $NOTES is empty"
+  [[ -f "$NOTES" ]] || refuse "write the notes first: $NOTES"
+  [[ -n "$(tr -d '[:space:]' <"$NOTES")" ]] || refuse "write the notes first: $NOTES is empty"
 }
 
 # One gh call, and its --jq does the headSha filtering: `--commit <sha>` returns
@@ -156,16 +157,16 @@ ci_report() {
 require_ci_green() {
   local sha="$1" branch="$2" report name status conclusion url failed=""
   report=$(ci_report "$sha" "$branch") || refuse "could not read CI runs from GitHub (gh run list failed). Check gh auth, or use --skip-ci-check deliberately"
-  if [ "$report" = none ]; then
+  if [[ "$report" = none ]]; then
     refuse "no CI run reports on $sha (branch $branch). Push the commit and wait for CI, or pass --skip-ci-check deliberately"
   fi
   while IFS=$'\t' read -r name status conclusion url; do
-    [ -n "${name:-}" ] || continue
-    if [ "$status" != completed ] || [ "$conclusion" != success ]; then
+    [[ -n "${name:-}" ]] || continue
+    if [[ "$status" != completed || "$conclusion" != success ]]; then
       failed+="  $name — $status/$conclusion — $url"$'\n'
     fi
   done <<<"$report"
-  if [ -n "$failed" ]; then
+  if [[ -n "$failed" ]]; then
     refuse "CI is not green on $sha:
 $failed""  Fix the workflow and push again, or pass --skip-ci-check deliberately"
   fi
@@ -177,7 +178,7 @@ print_ci_evidence() {
   local sha="$1" branch="$2" report
   report=$(ci_report "$sha" "$branch") || report="(gh run list failed)"
   printf 'CI evidence for %s (branch %s), NOT enforced:\n' "$sha" "$branch"
-  if [ "$report" = none ]; then
+  if [[ "$report" = none ]]; then
     printf '  no run reports on this SHA\n'
   else
     printf '%s\n' "$report" | awk -F'\t' '{printf "  %s — %s/%s — %s\n", $1, $2, $3, $4}'
@@ -200,12 +201,12 @@ bump_manifest_version() {
   ' "$V"
   local stat
   stat=$(git diff --numstat -- package.json | awk '{print $1, $2, $3}')
-  [ "$stat" = "1 1 package.json" ] || refuse "package.json edit touched more than the version line ($stat). Revert with: git checkout -- package.json"
+  [[ "$stat" = "1 1 package.json" ]] || refuse "package.json edit touched more than the version line ($stat). Revert with: git checkout -- package.json"
   git diff --stat -- package.json
 }
 
 release_title() {
-  if [ -n "$TITLE" ]; then
+  if [[ -n "$TITLE" ]]; then
     printf '%s' "$TITLE"
     return
   fi
@@ -214,7 +215,7 @@ release_title() {
   heading=${heading##*#}
   heading=${heading# }
   heading=$(printf '%s' "$heading" | sed -E 's/^v?[0-9]+(\.[0-9]+)*[[:space:]]*—[[:space:]]*//')
-  if [ -n "$heading" ]; then printf 'v%s — %s' "$V" "$heading"; else printf 'v%s' "$V"; fi
+  if [[ -n "$heading" ]]; then printf 'v%s — %s' "$V" "$heading"; else printf 'v%s' "$V"; fi
 }
 
 create_bump_commit() {
@@ -264,7 +265,7 @@ require_release_branch_is_new() {
     exit 1
   fi
   remote_line=$(git ls-remote --heads origin "refs/heads/$RELEASE_BRANCH")
-  if [ -n "$remote_line" ]; then
+  if [[ -n "$remote_line" ]]; then
     remote_sha=$(printf '%s' "$remote_line" | awk '{print $1}')
     printf 'failed at: create the release branch.\n  state: the bump commit and tag v%s exist locally; %s already exists on origin at %s; nothing was pushed.\n  recover: git push origin --delete %s (stale branch), then rerun the release\n' \
       "$V" "$RELEASE_BRANCH" "$remote_sha" "$RELEASE_BRANCH" >&2
@@ -303,7 +304,7 @@ open_release_pr() {
     exit 1
   fi
   url=$(printf '%s\n' "$created" | grep -o 'https://[^[:space:]]*/pull/[0-9]*' | tail -1)
-  if [ -z "$url" ]; then
+  if [[ -z "$url" ]]; then
     printf '%s\n' "$created" >&2
     printf 'failed at: open the pull request.\n  state: %s is pushed but gh printed no PR URL, so no number can be merged.\n  recover: gh pr list --head %s --json number,url\n' \
       "$RELEASE_BRANCH" "$RELEASE_BRANCH" >&2
@@ -335,40 +336,40 @@ wait_for_green_on_the_bump_commit() {
   local sha attempt report name status conclusion url failed unfinished
   sha=$(git rev-parse HEAD)
   step "wait for CI on the bump commit $sha (branch $RELEASE_BRANCH)"
-  if [ "$SKIP_CI_CHECK" -eq 1 ]; then
+  if [[ "$SKIP_CI_CHECK" -eq 1 ]]; then
     warn "--skip-ci-check: the CI gate on the bump commit is NOT enforced for this release"
     print_ci_evidence "$sha" "$RELEASE_BRANCH"
     return 0
   fi
   for attempt in $(seq 1 "$BUMP_CI_WAIT_ATTEMPTS"); do
     report=$(ci_report "$sha" "$RELEASE_BRANCH") || report=""
-    if [ -z "$report" ]; then
+    if [[ -z "$report" ]]; then
       warn "could not read CI runs for $sha (attempt $attempt/$BUMP_CI_WAIT_ATTEMPTS); retrying"
-    elif [ "$report" = none ]; then
+    elif [[ "$report" = none ]]; then
       printf 'no CI run reports on %s yet (branch %s); GitHub creates them seconds after the push, so waiting\n' "$sha" "$RELEASE_BRANCH"
     else
       failed=""
       unfinished=""
       while IFS=$'\t' read -r name status conclusion url; do
-        [ -n "${name:-}" ] || continue
-        if [ "$status" != completed ]; then
+        [[ -n "${name:-}" ]] || continue
+        if [[ "$status" != completed ]]; then
           unfinished+="  $name — $status"$'\n'
-        elif [ "$conclusion" != success ]; then
+        elif [[ "$conclusion" != success ]]; then
           failed+="  $name — $conclusion — $url"$'\n'
         fi
       done <<<"$report"
-      if [ -n "$failed" ]; then
+      if [[ -n "$failed" ]]; then
         printf 'failed at: wait for the bump commit CI, before the merge.\n  state: %s is pushed on %s but these workflows are not green; PR #%s is open and unmerged, so dev is unchanged and tag v%s is still local.\n  recover: fix the workflow and push the fix, or rerun with --skip-ci-check deliberately. Not green:\n%s' \
           "$sha" "$RELEASE_BRANCH" "$PR_NUMBER" "$V" "$failed" >&2
         exit 1
       fi
-      if [ -z "$unfinished" ]; then
+      if [[ -z "$unfinished" ]]; then
         printf 'CI green on %s: %s\n' "$sha" "$(printf '%s' "$report" | cut -f1 | paste -sd ', ' -)"
         return 0
       fi
       printf 'attempt %s/%s, still running:\n%s' "$attempt" "$BUMP_CI_WAIT_ATTEMPTS" "$unfinished"
     fi
-    [ "$attempt" -lt "$BUMP_CI_WAIT_ATTEMPTS" ] || break
+    [[ "$attempt" -lt "$BUMP_CI_WAIT_ATTEMPTS" ]] || break
     sleep "$BUMP_CI_WAIT_SECONDS"
   done
   printf 'failed at: wait for the bump commit CI, before the merge.\n  state: %s is pushed on %s; after %s attempts over %s minutes nothing turned fully green; PR #%s is open and unmerged, so dev is unchanged and tag v%s is still local.\n  recover: gh run list --branch %s --limit 100 to watch them, then rerun the release (or pass --skip-ci-check deliberately if this is a flake). Unfinished at the last check:\n%s' \
@@ -389,7 +390,7 @@ merge_release_pr() {
       return 0
     fi
     printf '%s\n' "$out" >&2
-    if [ "$attempt" -eq 1 ] && printf '%s' "$out" | grep -qEi 'not (yet )?mergeable|not ready|still (being )?(created|checked)|pending'; then
+    if [[ "$attempt" -eq 1 ]] && printf '%s' "$out" | grep -qEi 'not (yet )?mergeable|not ready|still (being )?(created|checked)|pending'; then
       warn "PR #$PR_NUMBER is not mergeable yet; retrying the merge once"
       sleep 10
       continue
@@ -454,7 +455,7 @@ verify_release() {
   local tag_sha head_sha remote_sha release_json url
   tag_sha=$(git rev-list -n1 "v$V")
   head_sha=$(git rev-parse HEAD)
-  [ "$tag_sha" = "$head_sha" ] || refuse "tag v$V points at $tag_sha but HEAD is $head_sha"
+  [[ "$tag_sha" = "$head_sha" ]] || refuse "tag v$V points at $tag_sha but HEAD is $head_sha"
   printf 'tag    v%s -> %s (local HEAD)\n' "$V" "$tag_sha"
 
   git fetch origin dev --quiet || refuse "could not fetch origin dev to prove the tag landed"
@@ -463,7 +464,7 @@ verify_release() {
   printf 'dev    contains %s (reachable from origin/dev)\n' "$head_sha"
 
   remote_sha=$(git ls-remote --tags origin "refs/tags/$V" "refs/tags/v$V" | awk '!/\^\{\}/ {print $1}')
-  [ "$remote_sha" = "$head_sha" ] || refuse "tag v$V is not on origin at $head_sha (got '${remote_sha:-nothing}')"
+  [[ "$remote_sha" = "$head_sha" ]] || refuse "tag v$V is not on origin at $head_sha (got '${remote_sha:-nothing}')"
   printf 'remote origin has v%s -> %s\n' "$V" "$remote_sha"
 
   release_json=$(gh release view "v$V" --json tagName,isDraft,publishedAt,url)
@@ -509,7 +510,7 @@ TITLE=""
 SKIP_CI_CHECK=0
 DRY_RUN=0
 
-while [ $# -gt 0 ]; do
+while [[ $# -gt 0 ]]; do
   case "$1" in
     --help | -h)
       usage
@@ -539,7 +540,7 @@ while [ $# -gt 0 ]; do
       refuse "unknown flag $1. Try: npm run release -- --help"
       ;;
     *)
-      [ -z "$VERSION_ARG" ] || refuse "more than one version given ($VERSION_ARG, $1)"
+      [[ -z "$VERSION_ARG" ]] || refuse "more than one version given ($VERSION_ARG, $1)"
       VERSION_ARG="$1"
       shift
       ;;
@@ -576,7 +577,7 @@ require_new_tag
 printf '%s is new\n' "$TAG"
 require_notes
 printf 'notes: %s\n' "$NOTES"
-if [ "$SKIP_CI_CHECK" -eq 1 ]; then
+if [[ "$SKIP_CI_CHECK" -eq 1 ]]; then
   warn "--skip-ci-check: the CI gate is NOT enforced for this release"
   print_ci_evidence "$HEAD_SHA" "$CI_BRANCH"
 else
@@ -586,7 +587,7 @@ fi
 step "bump package.json to $V"
 bump_manifest_version
 
-if [ "$DRY_RUN" -eq 1 ]; then
+if [[ "$DRY_RUN" -eq 1 ]]; then
   plan_the_rest
   exit 0
 fi
