@@ -460,7 +460,7 @@ export async function start(config = DEFAULT_CONFIG) {
       response.writeHead(500).end();
     });
   });
-  server.listen(config.port, '0.0.0.0', () =>
+  server.listen(config.port, '127.0.0.1', () =>
     receiver.log('listening', { port: config.port, project: config.projectKey, dryRun: config.dryRun }),
   );
   return server;
