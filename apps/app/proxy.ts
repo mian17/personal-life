@@ -3,10 +3,14 @@ import { SESSION_COOKIE } from '@/lib/auth/cookies';
 import { sessionStore } from '@/lib/auth/session-store';
 import { decideGate } from '@/lib/auth/gate';
 import { absoluteUrl } from '@/lib/auth/origin';
+import { bucketChargeFor, rateLimiter, type RateLimitRule } from '@/lib/auth/rate-limit';
 
 /**
- * Two independent gates run here:
+ * Three concerns run here, cheapest first:
  *
+ *  0. RATE — an exhausted bucket is answered with 429 before anything else is
+ *     read (`lib/auth/rate-limit.ts`). `/auth/*` is unauthenticated, so that is
+ *     the bucket an anonymous client can aim at; writes cost real work.
  *  1. ACCESS (Tailscale) — unchanged semantics: only the owner's device may
  *     reach the app. It never establishes identity.
  *  2. IDENTITY (IdP) — a valid app session (from the Task 7 code+PKCE flow) is
@@ -27,7 +31,18 @@ import { absoluteUrl } from '@/lib/auth/origin';
  * by `sanitizeReturnTo`, so it can never move the browser off-origin.
  */
 export async function proxy(req: NextRequest) {
-  const hasValidSession = Boolean(await sessionStore.get(req.cookies.get(SESSION_COOKIE)?.value));
+  const session = await sessionStore.get(req.cookies.get(SESSION_COOKIE)?.value);
+  const hasValidSession = Boolean(session);
+
+  const charge = bucketChargeFor({
+    pathname: req.nextUrl.pathname,
+    method: req.method,
+    validSessionId: session?.id,
+  });
+  if (charge && (await rateLimiter.spend(charge.key, charge.rule)) === 'blocked') {
+    return tooManyRequests(charge.rule);
+  }
+
   // The single dev-stack switch: it skips the ACCESS gate here and is passed as
   // the cookie `secure` flag by every route handler that writes one. Set ONLY on
   // a dev command line (`dev`, `dev:build`), never in a deployed service's
@@ -60,6 +75,14 @@ export async function proxy(req: NextRequest) {
     return NextResponse.redirect(login);
   }
   return NextResponse.next();
+}
+
+/** The one answer an exhausted bucket gets; `Retry-After` is the whole window, in seconds. */
+function tooManyRequests(rule: RateLimitRule): NextResponse {
+  return new NextResponse('Too Many Requests', {
+    status: 429,
+    headers: { 'Retry-After': String(Math.ceil(rule.windowMs / 1000)) },
+  });
 }
 
 export const config = {
