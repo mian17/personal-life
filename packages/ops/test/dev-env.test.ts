@@ -41,6 +41,7 @@ const COMPUTED_KEYS = [
   'LIFE_OPS_API_BASE_MEAL',
   'LIFE_OPS_API_BASE_FOCUS',
   'LIFE_OPS_API_BASE_FEEDBACK',
+  'LIFE_OPS_API_BASE_MEDITATION',
 ];
 
 /** Every key the generator template must carry. */

@@ -125,20 +125,21 @@ OIDC_AUDIENCE_MAP=https://note-service=life-api,https://tags-service=life-api,ht
 
 # --- @life/ops CLI + MCP (packages/ops) -------------------------------------
 # LIFE_OPS_SERVICE is the list of bare module names the CLI loads, comma-separated,
-# so one process drives all six dev services.
+# so one process drives all seven dev services.
 # LIFE_OPS_API_BASE_<NAME> is each service's own address on this host
-# (ports 3100-3108). A lone service also accepts the shared LIFE_OPS_API_BASE
+# (ports 3100-3109). A lone service also accepts the shared LIFE_OPS_API_BASE
 # below; several services never share one base.
 # LIFE_OPS_CLIENT_ID is the seeded public PKCE client (dev), one token per process.
 # LIFE_OPS_RESOURCE is never dialled: the IdP maps it via OIDC_AUDIENCE_MAP to
 # the life-api audience every service verifies. Must be absolute; node-oidc-provider rejects else.
-LIFE_OPS_SERVICE=notes,todo,meal,tags,focus,feedback
+LIFE_OPS_SERVICE=notes,todo,meal,tags,focus,feedback,meditation
 LIFE_OPS_API_BASE_NOTES=http://127.0.0.1:3101
 LIFE_OPS_API_BASE_TAGS=http://127.0.0.1:3104
 LIFE_OPS_API_BASE_TODO=http://127.0.0.1:3105
 LIFE_OPS_API_BASE_MEAL=http://127.0.0.1:3106
 LIFE_OPS_API_BASE_FOCUS=http://127.0.0.1:3107
 LIFE_OPS_API_BASE_FEEDBACK=http://127.0.0.1:3108
+LIFE_OPS_API_BASE_MEDITATION=http://127.0.0.1:3109
 LIFE_OPS_API_BASE=http://127.0.0.1:3101
 LIFE_OPS_CLIENT_ID=dev
 LIFE_OPS_RESOURCE=https://life-ops
