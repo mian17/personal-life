@@ -1,9 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # Build context is the repo root so the npm workspace (including @life/shared) is available.
-# Base image `node:24-bookworm-slim`, pinned by digest: the tag is a movable pointer,
-# the digest is what every runtime layer below is built on.
-FROM node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
+FROM node:24-bookworm-slim AS build
 WORKDIR /repo
 RUN apt-get update \
   && apt-get install -y --no-install-recommends g++ make python3 \
@@ -33,7 +31,7 @@ RUN npm run build -w @life/shared \
   && npm run build -w @life/idp \
   && npm prune --omit=dev
 
-FROM node@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS runtime
+FROM node:24-bookworm-slim AS runtime
 ENV NODE_ENV=production \
     PORT=3003 \
     HOST=0.0.0.0 \

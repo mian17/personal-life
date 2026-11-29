@@ -182,11 +182,10 @@ jobs:
       # container. Pulling the image here keeps the registry fetch out of the
       # jest hook: a cold pull inside it would park the event loop under the
       # suite's own timeout and surface as a silent hook timeout, not a fetch
-      # error. The digest is the one compose.yaml runs against, so CI warms the
-      # image a deployment uses rather than whatever the tag points at today.
+      # error.
       - name: Pull Postgres test image
         timeout-minutes: 10
-        run: docker pull postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+        run: docker pull postgres:17-alpine
 
       # The repo's single coverage engine: `scripts/coverage.mjs` fans out over
       # every workspace and writes `.coverage/lcov.info`. Invoked through the
