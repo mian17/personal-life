@@ -5,6 +5,7 @@ import { metadata as todosMetadata } from '@/app/todos/layout';
 import { metadata as feedbackMetadata } from '@/app/feedback/layout';
 import { metadata as mealsMetadata } from '@/app/(meals)/meals/layout';
 import { metadata as pomodoroMetadata } from '@/app/pomodoro/layout';
+import { metadata as meditationMetadata } from '@/app/meditation/layout';
 
 const publicDir = path.join(__dirname, '..', 'public');
 const readManifest = (file: string) =>
@@ -56,6 +57,15 @@ describe('per-route PWA manifests', () => {
     expect(pomodoro.icons[0].src).toBe('/icon-pomodoro.png');
   });
 
+  it('gives /meditation its own identity', () => {
+    const meditation = readManifest('manifest-meditation.json');
+    expect(meditation.id).toBe('/meditation');
+    expect(meditation.start_url).toBe('/meditation');
+    expect(meditation.scope).toBe('/meditation');
+    expect(meditation.short_name).toBe('Meditation');
+    expect(meditation.icons[0].src).toBe('/icon-meditation.png');
+  });
+
   /**
    * A manifest carries one ground for both schemes, so each keeps the dark value. Pinning it
    * here is what stops the two constants drifting apart after they leave the token file.
@@ -67,6 +77,7 @@ describe('per-route PWA manifests', () => {
       'manifest-meals.json',
       'manifest-feedback.json',
       'manifest-pomodoro.json',
+      'manifest-meditation.json',
     ];
     const grounds = manifests.map((file) => {
       const manifest = readManifest(file);
@@ -83,9 +94,9 @@ describe('per-route PWA manifests', () => {
    */
   it('paints the browser chrome on the §2 ground in both schemes', () => {
     const layout = fs.readFileSync(path.join(__dirname, '..', 'app', 'layout.tsx'), 'utf8');
-    const themeColors = [...layout.matchAll(/\(prefers-color-scheme: (\w+)\)', color: '(#[\da-f]{6})'/g)].map(
-      ([, scheme, colour]) => [scheme, colour],
-    );
+    const themeColors = [
+      ...layout.matchAll(/\(prefers-color-scheme: (\w+)\)', color: '(#[\da-f]{6})'/g),
+    ].map(([, scheme, colour]) => [scheme, colour]);
 
     expect(themeColors).toEqual([
       ['light', '#f4f4f1'],
@@ -100,6 +111,7 @@ describe('per-route PWA manifests', () => {
       'manifest-meals.json',
       'manifest-feedback.json',
       'manifest-pomodoro.json',
+      'manifest-meditation.json',
     ];
     const missingIcons = manifests.flatMap((manifest) =>
       readManifest(manifest)
@@ -116,8 +128,11 @@ describe('per-route PWA manifests', () => {
       'icon-meals.png',
       'icon-feedback.png',
       'icon-pomodoro.png',
+      'icon-meditation.png',
     ];
-    const bodies = files.map((file) => fs.readFileSync(path.join(publicDir, file)).toString('base64'));
+    const bodies = files.map((file) =>
+      fs.readFileSync(path.join(publicDir, file)).toString('base64'),
+    );
     expect(new Set(bodies).size).toBe(files.length);
   });
 
@@ -127,5 +142,6 @@ describe('per-route PWA manifests', () => {
     expect(feedbackMetadata.manifest).toBe('/manifest-feedback.json');
     expect(mealsMetadata.manifest).toBe('/manifest-meals.json');
     expect(pomodoroMetadata.manifest).toBe('/manifest-pomodoro.json');
+    expect(meditationMetadata.manifest).toBe('/manifest-meditation.json');
   });
 });

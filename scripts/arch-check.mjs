@@ -2,7 +2,7 @@
 /**
  * Fail on an architecture violation that a static read can prove.
  *
- * Eight rules are mechanical, so they are checked here instead of in a review:
+ * Nine rules are mechanical, so they are checked here instead of in a review:
  *
  *   RULE 3 — one database per service. Two services may not resolve to the same
  *            store (the same mount holding the SQLite file, the same SQLite file
@@ -35,6 +35,11 @@
  *            `docs/handoffs/` or `docs/research/`, because a handoff and a research
  *            note are scratch for the run that wrote them. The run read them that
  *            week; a later reader finds them describing a tree that has moved.
+ *   RULE 11 — a route segment that paints an accent ships its own manifest: every
+ *            `layout.tsx` rendering `<RouteLayout app="…">` must name a manifest
+ *            through `routeLayoutMetadata(...)`, and that manifest and its declared
+ *            icons must exist under `apps/app/public/`, because an install with no
+ *            manifest gets a page screenshot instead of the area's icon.
  *
  * Rules 1 and 2 of AGENTS.md Contract 2 — every read flow goes through the cache's
  * `getThrough` loader, and the cache holds serialized rows (ciphertext), not
@@ -1100,7 +1105,109 @@ export function checkRunArtifactsAreUntracked(worktree) {
   });
 }
 
-/** Every finding across the eight rules, in rule order. */
+/** Every `layout.tsx` under a directory, skipping any `node_modules` inside it. */
+function segmentLayouts(directory) {
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) return entry.name === 'node_modules' ? [] : segmentLayouts(path);
+    return entry.name === 'layout.tsx' ? [path] : [];
+  });
+}
+
+/** A layout that paints an accent: the segment owns an install identity, so it owes a manifest. */
+const PAINTS_ACCENT = /<RouteLayout\s+app="[^"]+"/;
+
+/** The manifest path a layout declares, or none. */
+const DECLARED_MANIFEST = /routeLayoutMetadata\(\s*'([^']*\.json)'/;
+
+/** True for the public asset a manifest entry or a declared path names. */
+function publicAssetExists(publicDirectory, declaredPath) {
+  return existsSync(join(publicDirectory, String(declaredPath).replace(/^\//, '')));
+}
+
+/** One finding per icon a manifest declares that is not on disk; an unreadable manifest is one finding. */
+function missingManifestAssets({ layout, manifestPath, publicDirectory, manifestFile }) {
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(manifestFile, 'utf8'));
+  } catch {
+    return [
+      finding(layout, 1, 11, `${layout} declares ${manifestPath}, which is not readable JSON`),
+    ];
+  }
+
+  return (manifest.icons ?? [])
+    .filter((icon) => !publicAssetExists(publicDirectory, icon.src))
+    .map((icon) =>
+      finding(
+        layout,
+        1,
+        11,
+        `${layout} declares ${manifestPath}, whose icon ${icon.src} is not in apps/app/public/`,
+      ),
+    );
+}
+
+/** Every gap one layout has between painting an accent and shipping an install identity. */
+function manifestFindings(worktree, file) {
+  const text = readFileSync(file, 'utf8');
+  if (!PAINTS_ACCENT.test(text)) return [];
+
+  const layout = relative(worktree, file);
+  const declared = DECLARED_MANIFEST.exec(text);
+  if (declared === null) {
+    return [
+      finding(
+        layout,
+        1,
+        11,
+        `${layout} paints an accent but declares no manifest through routeLayoutMetadata(...)`,
+      ),
+    ];
+  }
+
+  const publicDirectory = join(worktree, 'apps', 'app', 'public');
+  const manifestPath = declared[1];
+  const manifestFile = join(publicDirectory, manifestPath.replace(/^\//, ''));
+  if (!existsSync(manifestFile)) {
+    return [
+      finding(
+        layout,
+        1,
+        11,
+        `${layout} declares ${manifestPath}, which is not in apps/app/public/`,
+      ),
+    ];
+  }
+
+  return missingManifestAssets({ layout, manifestPath, publicDirectory, manifestFile });
+}
+
+/**
+ * RULE 11 — a route segment that paints an accent ships its own manifest.
+ *
+ * The failure it prevents: `/meditation` shipped for two releases with an accent
+ * scope, a Lucide nav and no manifest, so an iPhone Home Screen install got a page
+ * screenshot and a Safari-framed launch while every other area got its icon and a
+ * standalone window. Nothing failed, because the manifest table was a hand-maintained
+ * list and this segment had simply been left off it. The rule reads the code instead:
+ * a layout that renders `<RouteLayout app="…">` owns an accent, so it must name its
+ * manifest through `routeLayoutMetadata(...)`, and that manifest and every icon it
+ * declares must exist under `apps/app/public/`. A missing or unparsable manifest is a
+ * finding, never a silent pass, and never a thrown error.
+ *
+ * Topology-scoped like rules 3, 4, 6, 8, 9 and 10: the checkouts on disk are the
+ * subject, so a segment added on any branch is judged. A layout with no `<RouteLayout
+ * app=` at all paints nothing of its own — the root layout is the example — so it is
+ * not judged.
+ */
+export function checkRouteSegmentsShipManifests(worktree) {
+  const layouts = segmentLayouts(join(worktree, 'apps', 'app', 'app'));
+  return layouts.flatMap((file) => manifestFindings(worktree, file));
+}
+
+/** Every finding across the nine rules, in rule order. */
 export function runChecks({ worktree, base }) {
   return [
     ...checkDatabasePerService(worktree),
@@ -1111,6 +1218,7 @@ export function runChecks({ worktree, base }) {
     ...checkDevDatabaseIsScratch(worktree),
     ...checkProducerWritesDrain(worktree),
     ...checkRunArtifactsAreUntracked(worktree),
+    ...checkRouteSegmentsShipManifests(worktree),
   ];
 }
 
