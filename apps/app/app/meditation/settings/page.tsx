@@ -12,13 +12,25 @@ import { MeditationTodoSwitch } from './meditation-todo-toggle';
 export const dynamic = 'force-dynamic';
 
 /**
+ * What the switch does, in the meals row's voice: one daily task, ticked when a sitting brings the
+ * day to the goal — so the sentence never promises a task per sitting.
+ *
+ * The sentence is not the disclosure the owner agreed to. It is the row's own explanation, and it
+ * is there in every state, including an integration that is off and a state that could not be read.
+ */
+const TODOS_DESCRIPTION =
+  'Create one daily task and tick it once a sitting brings the day to your goal.';
+
+/**
  * `/meditation/settings` — the shell draws Appearance, Comfort and Support; the page adds the three
  * groups it owns: the daily goal, the todo switch, and the sitting log's entry point.
  *
  * The log is a row rather than a toolbar icon, and it sits outside the goal's branch: it opens a
  * page, so an unreachable service must not take it away with the form. The todo switch is its own
  * block for the same reason — a goal the service will not read back says nothing about whether
- * meditation may write tasks, and the switch's state is read separately on purpose.
+ * meditation may write tasks, and the switch's state is read separately on purpose. That row says
+ * what the switch does in a sentence of its own, and quotes the sentence the owner agreed to only
+ * once that sentence has changed: the consent is evidence, not helper text.
  *
  * The stored sitting length and the bells have no editor here: the idle screen's stepper picks the
  * length of the sitting being started, and `/meditation`'s bells sheet owns the bells. Both are
@@ -46,7 +58,7 @@ export default async function MeditationSettingsRoute({
       <SettingsBlock title="Todos">
         <SettingsRow
           label="Daily task"
-          description={consentLine(todoState)}
+          description={todosDescription(todoState)}
           control={todoControl(todoState)}
         />
       </SettingsBlock>
@@ -77,19 +89,30 @@ function todoControl(state: MeditationTodoState | null) {
 }
 
 /**
- * The row's second line: the consent the service holds, in the service's own words.
+ * The row's description: `TODOS_DESCRIPTION` in every state, followed — only when the service
+ * holds a consent sentence that is no longer this build's wording — by that stored sentence and
+ * the plain statement that it changed.
  *
- * The sentence is the one stored on the consent row, never a copy of this build's
- * constant, so a re-worded sentence is visible as the old one plus a plain statement that
- * it is no longer current — the exact question the stored hash exists to answer. An
- * unread state says nothing here: its reason is already the control, and two explanations
- * of one failure read as two failures.
+ * A wording that still matches adds nothing. The disclosure the owner already agreed to is
+ * evidence, not permanent helper text, so repeating it beside the switch says nothing the switch
+ * does not already say.
+ *
+ * The quoted sentence is the one stored on the consent row, never a copy of this build's constant,
+ * so a re-worded sentence is visible as the old one plus a plain statement that it is no longer
+ * current — the exact question the stored hash exists to answer. An unread state adds nothing:
+ * its reason is already the control, and two explanations of one failure read as two failures.
  */
-function consentLine(state: MeditationTodoState | null): string | undefined {
-  if (state?.consent == null) return undefined;
+function todosDescription(state: MeditationTodoState | null): string {
+  const changed = changedWordingNote(state);
 
-  const { disclosure, matchesCurrentWording } = state.consent;
-  return matchesCurrentWording ? disclosure : `${disclosure} (This wording has since changed.)`;
+  return changed === undefined ? TODOS_DESCRIPTION : `${TODOS_DESCRIPTION} ${changed}`;
+}
+
+/** The stored sentence plus the note that it has changed, or `undefined` while it still matches. */
+function changedWordingNote(state: MeditationTodoState | null): string | undefined {
+  if (state?.consent == null || state.consent.matchesCurrentWording) return undefined;
+
+  return `You agreed to “${state.consent.disclosure}”. This wording has since changed.`;
 }
 
 /** No stored row to open on, so the screen says what is missing instead of inventing a goal. */

@@ -136,6 +136,14 @@ const STORED_CONSENT = {
   matchesCurrentWording: true,
 };
 
+/**
+ * What the todos row says about its switch, in every state: one daily task, ticked when a sitting
+ * brings the day to the goal. Pinned as a literal here on purpose — it is user-facing copy, and a
+ * row that stops explaining the switch has to fail this file rather than quietly go blank.
+ */
+const TODOS_DESCRIPTION =
+  'Create one daily task and tick it once a sitting brings the day to your goal.';
+
 beforeEach(() => {
   jest.resetAllMocks();
   mockedSaveSettings.mockResolvedValue(STORED);
@@ -295,38 +303,48 @@ describe('the todos block on /meditation/settings', () => {
     expect(childList(block)[0].props.control.props.enabled).toBe(true);
   });
 
-  it('shows the consent sentence the service stored, never a copy of the wording', async () => {
+  it('describes what the switch does while the integration is off', async () => {
+    const [todosRow] = childList(todosBlock(await renderPageElement()));
+
+    // An off integration has no stored disclosure, but the row still has to say what turning the
+    // switch on would do — a bare label and a switch explain nothing.
+    expect(todosRow.props.description).toBe(TODOS_DESCRIPTION);
+  });
+
+  it('describes the switch instead of repeating the consent the owner agreed to', async () => {
     mockedGetMeditationTodos.mockResolvedValue({ enabled: true, consent: STORED_CONSENT });
     const [todosRow] = childList(todosBlock(await renderPageElement()));
 
-    // The sentence is the fetched one: a page composing the constant itself would still pass
-    // an equality check, so the assertion pins identity against what the service answered.
-    expect(todosRow.props.description).toBe(STORED_CONSENT.disclosure);
+    // Equality, not containment: a matching stored sentence must not be appended to the fixed one
+    // either: the consent is evidence of what was accepted, not helper text beside a switch.
+    expect(todosRow.props.description).toBe(TODOS_DESCRIPTION);
   });
 
-  it('says the stored sentence is no longer current when the stored hash says so', async () => {
+  it('quotes the stored sentence and says it changed once the wording moves on', async () => {
     mockedGetMeditationTodos.mockResolvedValue({
       enabled: true,
       consent: { ...STORED_CONSENT, matchesCurrentWording: false },
     });
     const [todosRow] = childList(todosBlock(await renderPageElement()));
+    const description: string = todosRow.props.description;
 
-    expect(todosRow.props.description).toContain(STORED_CONSENT.disclosure);
-    expect(todosRow.props.description).toContain('This wording has since changed.');
-  });
-
-  it('carries no consent line at all while the integration is off', async () => {
-    const [todosRow] = childList(todosBlock(await renderPageElement()));
-
-    expect(todosRow.props.description).toBeUndefined();
+    // The stored sentence is the fetched one, so a page quoting this build's constant instead of
+    // what the service answered fails here; the note is the reason the stored hash is kept at all.
+    expect(description).toContain(TODOS_DESCRIPTION);
+    expect(description).toContain(STORED_CONSENT.disclosure);
+    expect(description).toContain('This wording has since changed.');
   });
 
   it('says the state could not be read instead of seeding a switch that reports success', async () => {
     mockedGetMeditationTodos.mockRejectedValue(new Error('meditation-service is down'));
-    const control = childList(todosBlock(await renderPageElement()))[0].props.control;
+    const [todosRow] = childList(todosBlock(await renderPageElement()));
+    const control = todosRow.props.control;
 
     expect(control.type).toBe(StatusText);
     expect(control.props.children).toContain('Reload to try again.');
+    // An unread state replaces the control, never the explanation: the row still says what the
+    // switch does.
+    expect(todosRow.props.description).toBe(TODOS_DESCRIPTION);
   });
 
   it('renders the switch from @life/ui, never a raw control', async () => {
