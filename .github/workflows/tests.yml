@@ -117,14 +117,17 @@ jobs:
             echo "Not a pull request run; skipping the changed-file format check."
             exit 0
           fi
-          files=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD \
-            | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|json|css|md|ya?ml)$' || true)
-          if [ -z "$files" ]; then
+          # NUL-separated into an array, so each path reaches prettier as one
+          # argument: a fork's file name cannot pose as a flag, and a name with a
+          # space cannot word-split into two.
+          mapfile -d '' -t files < <(git diff -z --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD \
+            | grep -zE '\.(ts|tsx|js|jsx|mjs|cjs|json|css|md|ya?ml)$' || true)
+          if [ "${#files[@]}" -eq 0 ]; then
             echo "No prettier-owned files changed; nothing to check."
             exit 0
           fi
-          echo "$files"
-          npx prettier --check $files
+          printf '%s\n' "${files[@]}"
+          npx prettier --check "${files[@]}"
 
       - name: Build native dependencies
         run: npm rebuild better-sqlite3 argon2
