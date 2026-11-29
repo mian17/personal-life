@@ -94,7 +94,9 @@ describe('Session and token lifetimes (e2e)', () => {
   });
 
   async function newSession(): Promise<string> {
-    const user = await dataSource.getRepository(User).findOneByOrFail({ username: 'lifetime-user' });
+    const user = await dataSource
+      .getRepository(User)
+      .findOneByOrFail({ username: 'lifetime-user' });
     return sessions.create(user);
   }
 
