@@ -409,6 +409,10 @@ services:
       # OIDC relying-party config (values from .env). The issuer must be the
       # browser-reachable URL; the app validates at boot and fails loudly.
       IDP_ISSUER: ${IDP_ISSUER:-}
+      # Same split as note-service's IDP_JWKS_URL: the issuer above stays the
+      # browser-facing URL (only the transport is internal), while discovery and
+      # token calls dial the IdP over the compose network.
+      IDP_INTERNAL_ISSUER: ${IDP_INTERNAL_ISSUER:-http://idp:3003}
       OIDC_APP_CLIENT_ID: ${OIDC_APP_CLIENT_ID:-app}
       OIDC_APP_CLIENT_SECRET: ${OIDC_APP_CLIENT_SECRET:-}
       # Must byte-match OIDC_APP_REDIRECT_URIS registered on the IdP.
