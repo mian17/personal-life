@@ -65,6 +65,8 @@ FOCUS_TODOS_API_URL=http://127.0.0.1:3105
 # meditation-service -> todo-service (the sitting switch's grant + seed call).
 MEDITATION_TODOS_API_URL=http://127.0.0.1:3105
 FOCUS_API_URL=http://127.0.0.1:3107
+# the sitting screens reach meditation-service through this one base.
+MEDITATION_API_URL=http://127.0.0.1:3109
 
 # --- content-encryption master keys (per-service custody) -------------------
 NOTE_MASTER_KEY=$(secret_or_gen NOTE_MASTER_KEY)
@@ -73,6 +75,7 @@ TODO_MASTER_KEY=$(secret_or_gen TODO_MASTER_KEY)
 MEAL_MASTER_KEY=$(secret_or_gen MEAL_MASTER_KEY)
 FEEDBACK_MASTER_KEY=$(secret_or_gen FEEDBACK_MASTER_KEY)
 FOCUS_MASTER_KEY=$(secret_or_gen FOCUS_MASTER_KEY)
+MEDITATION_MASTER_KEY=$(secret_or_gen MEDITATION_MASTER_KEY)
 
 # --- feedback service: throwaway pair from scripts/dev-infra.sh
 # 5433/5673, never the compose pair on 5432/5672: production owns those ports.
@@ -84,6 +87,10 @@ FEEDBACK_DB_URL=postgresql://feedback:${FB_DB_PW}@127.0.0.1:5433/feedback
 RABBITMQ_URL=amqp://feedback:${FB_MQ_PW}@127.0.0.1:5673
 # --- focus-service: SQLite beside the other file-backed services
 FOCUS_DB_PATH=data/focus.db
+# --- meditation-service: the same file-backed shape, its own file.
+# Relative, so it lands under the workspace's own data/ (the app factory makes the
+# directory); a sitting's numbers are enc.v1. envelopes under MEDITATION_MASTER_KEY.
+MEDITATION_DB_PATH=data/meditation.db
 
 # --- todo-service -----------------------------------------------------------
 TODO_TIMEZONE=Asia/Ho_Chi_Minh
@@ -101,6 +108,12 @@ NEXT_TELEMETRY_DISABLED=1
 SEED_USERNAME=dev
 SEED_PASSWORD=test123
 IDP_ISSUER=http://127.0.0.1:3102
+# meditation-service verifier pair. Both are optional: the shared verifier derives
+# the JWKS URL from IDP_ISSUER (its /jwks path) and the audience from the one
+# ecosystem-wide life-api. Spelled out so the sitting switch's config is readable
+# here rather than inferred from that default.
+MEDITATION_IDP_JWKS_URL=http://127.0.0.1:3102/jwks
+MEDITATION_SERVICE_AUDIENCE=life-api
 OIDC_APP_CLIENT_ID=app
 OIDC_APP_CLIENT_SECRET=dev-secret-not-a-real-secret
 OIDC_APP_REDIRECT_URI=http://127.0.0.1:3100/auth/callback
