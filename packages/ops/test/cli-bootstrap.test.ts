@@ -4,10 +4,27 @@
  * or unknown selector exactly as before. The loader is wrapped to count resolves;
  * no test contacts a real service or IdP.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { loadService, main } from '../src/cli/run.js';
+
+const loaderPath = join(__dirname, '..', 'src', 'cli', 'run.ts');
+
+/** The loader's declaration of the services a bare name selects; its list is the message's only source. */
+const SERVICE_NAMES_DECLARATION = /const IN_PACKAGE_SERVICE_NAMES = \[([\s\S]*?)\] as const;/;
+
+/**
+ * The known-service suffix the unknown-service message must carry, read from the
+ * declaration that produces it, so a new service never edits this suite.
+ */
+function knownServiceSuffix(): string {
+  const declaration = SERVICE_NAMES_DECLARATION.exec(readFileSync(loaderPath, 'utf8'));
+  if (declaration === null) {
+    throw new Error(`${loaderPath} declares no IN_PACKAGE_SERVICE_NAMES list to derive from`);
+  }
+  return [...declaration[1].matchAll(/'([^']+)'/g)].map(([, name]) => name).join(', ');
+}
 
 interface Outcome {
   exit: number;
@@ -90,7 +107,7 @@ describe('main service resolution', () => {
 
     expect(outcome.exit).toBe(1);
     expect(outcome.stderr).toEqual([
-      'LIFE_OPS_SERVICE names unknown service unknown-svc; known services: notes, todo, meal, tags, focus, feedback',
+      `LIFE_OPS_SERVICE names unknown service unknown-svc; known services: ${knownServiceSuffix()}`,
     ]);
   });
 });
