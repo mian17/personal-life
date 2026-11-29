@@ -1,7 +1,9 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { TOO_MANY_REQUESTS_MESSAGE } from '@life/service-kit';
 import type { NextFunction, Request, Response } from 'express';
 import { Provider } from 'oidc-provider';
 import { SigningKeyService } from '../crypto/signing-key.service.js';
+import { TokenEndpointBudget } from '../limits/token-endpoint-budget.js';
 import { OidcAdapterService } from './adapter/oidc-adapter.service.js';
 import {
   ACCESS_TOKEN_TTL_S,
@@ -97,7 +99,7 @@ export class OidcService {
 
   provider(): Provider {
     if (!this.instance) {
-      this.instance = new Provider(resolveIssuer(), {
+      const provider = new Provider(resolveIssuer(), {
         jwks: this.keys.jwks(),
         clients: staticClients(),
         // Durable state (grants, codes, access tokens, interactions, sessions) in idp.db.
@@ -182,10 +184,29 @@ export class OidcService {
           openid4vci: { enabled: false },
         },
       });
+      this.limitTokenEndpoint(provider);
       // TLS terminates at Tailscale Serve in production; trust x-forwarded-*.
-      this.instance.proxy = true;
+      provider.proxy = true;
+      this.instance = provider;
     }
     return this.instance;
+  }
+
+  /**
+   * Spend the token endpoint's budget inside the provider's own Koa chain. Nest
+   * guards never see `/token`: the provider is mounted ahead of Nest's router so
+   * it can read the raw body itself, and the request is answered before a guard
+   * could run.
+   */
+  private limitTokenEndpoint(provider: Provider): void {
+    const budget = new TokenEndpointBudget();
+    const tokenPath = provider.pathFor('token');
+    provider.use(async (context, next) => {
+      if (context.method !== 'POST' || context.path !== tokenPath) return next();
+      if (!(await budget.isOverBudget(context.ip))) return next();
+      context.status = HttpStatus.TOO_MANY_REQUESTS;
+      context.body = TOO_MANY_REQUESTS_MESSAGE;
+    });
   }
 
   /** Provider endpoint paths for enabled features (used to verify the static gate). */

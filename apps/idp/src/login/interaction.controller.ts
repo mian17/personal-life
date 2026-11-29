@@ -1,14 +1,16 @@
-import { Body, Controller, Get, Param, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { RateLimitGuard } from '@life/service-kit';
 import type { Request, Response } from 'express';
 import { errors } from 'oidc-provider';
-import { GENERIC_LOGIN_ERROR, verifyCredentials } from './credentials.js';
+import { GENERIC_LOGIN_ERROR } from './credentials.js';
 import { LoginDto } from './dto/login.dto.js';
 import { SESSION_COOKIE, readSessionToken, sessionCookieOptions } from './cookies.js';
 import { secureCookie } from './dev-stack.js';
 import { loginPage } from './login.view.js';
+import { INTERACTION_BUDGET } from '../limits/request-budgets.js';
+import { PasswordGate, refuseLockedOut } from './password-gate.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { OidcService } from '../oidc/oidc.service.js';
-import { UsersService } from '../users/users.service.js';
 
 const { SessionNotFound } = errors;
 
@@ -23,8 +25,8 @@ const { SessionNotFound } = errors;
 export class InteractionController {
   constructor(
     private readonly oidc: OidcService,
-    private readonly users: UsersService,
     private readonly sessions: SessionsService,
+    private readonly passwords: PasswordGate,
   ) {}
 
   @Get(':uid')
@@ -60,6 +62,7 @@ export class InteractionController {
   }
 
   @Post(':uid')
+  @UseGuards(new RateLimitGuard(INTERACTION_BUDGET))
   async submit(
     @Param('uid') uid: string,
     @Body() dto: LoginDto,
@@ -76,8 +79,12 @@ export class InteractionController {
       return this.expired(err, res);
     }
 
-    const user = await verifyCredentials(this.users, dto.username, dto.password);
-    if (!user) {
+    const verdict = await this.passwords.attempt(dto.username, dto.password, req.ip);
+    if (verdict.kind === 'locked-out') {
+      refuseLockedOut(res, verdict.retryAfterSeconds);
+      return;
+    }
+    if (verdict.kind === 'rejected') {
       res
         .type('html')
         .status(401)
@@ -87,12 +94,12 @@ export class InteractionController {
 
     // Establish the Task 3 session, then hand the account to the provider so the
     // authorization request resumes (303 back to the authorization endpoint).
-    const token = await this.sessions.create(user);
+    const token = await this.sessions.create(verdict.user);
     res.cookie(SESSION_COOKIE, token, sessionCookieOptions(secureCookie()));
     await provider.interactionFinished(
       req,
       res,
-      { login: { accountId: user.id, ts: Math.floor(Date.now() / 1000) } },
+      { login: { accountId: verdict.user.id, ts: Math.floor(Date.now() / 1000) } },
       { mergeWithLastSubmission: false },
     );
   }

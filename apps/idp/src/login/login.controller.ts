@@ -1,22 +1,24 @@
-import { Body, Controller, Get, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { RateLimitGuard } from '@life/service-kit';
 import type { Request, Response } from 'express';
 import { LoginDto } from './dto/login.dto.js';
-import { GENERIC_LOGIN_ERROR, verifyCredentials } from './credentials.js';
+import { GENERIC_LOGIN_ERROR } from './credentials.js';
 import { SESSION_COOKIE, readSessionToken, sessionCookieOptions } from './cookies.js';
 import { secureCookie } from './dev-stack.js';
 import { homePage, loginPage, logoutPage } from './login.view.js';
+import { LOGIN_BUDGET } from '../limits/request-budgets.js';
+import { PasswordGate, refuseLockedOut } from './password-gate.js';
 import { OidcAdapterService } from '../oidc/adapter/oidc-adapter.service.js';
 import { OidcService } from '../oidc/oidc.service.js';
 import { SessionsService } from '../sessions/sessions.service.js';
-import { UsersService } from '../users/users.service.js';
 
 @Controller()
 export class LoginController {
   constructor(
-    private readonly users: UsersService,
     private readonly sessions: SessionsService,
     private readonly grants: OidcAdapterService,
     private readonly oidc: OidcService,
+    private readonly passwords: PasswordGate,
   ) {}
 
   @Get('login')
@@ -25,16 +27,21 @@ export class LoginController {
   }
 
   @Post('login')
-  async login(@Body() dto: LoginDto, @Res() res: Response) {
-    const user = await verifyCredentials(this.users, dto.username, dto.password);
-    if (!user) {
+  @UseGuards(new RateLimitGuard(LOGIN_BUDGET))
+  async login(@Body() dto: LoginDto, @Req() req: Request, @Res() res: Response) {
+    const verdict = await this.passwords.attempt(dto.username, dto.password, req.ip);
+    if (verdict.kind === 'locked-out') {
+      refuseLockedOut(res, verdict.retryAfterSeconds);
+      return;
+    }
+    if (verdict.kind === 'rejected') {
       res.type('html').status(401).send(loginPage(GENERIC_LOGIN_ERROR));
       return;
     }
 
-    const token = await this.sessions.create(user);
+    const token = await this.sessions.create(verdict.user);
     res.cookie(SESSION_COOKIE, token, sessionCookieOptions(secureCookie()));
-    res.type('html').status(200).send(homePage(user.username));
+    res.type('html').status(200).send(homePage(verdict.user.username));
   }
 
   /**
