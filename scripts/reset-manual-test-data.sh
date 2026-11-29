@@ -15,7 +15,7 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 
 backup() { # path
   local p="$1"
-  [ -e "$p" ] || return 0
+  [[ -e "$p" ]] || return 0
   mv "$p" "$p.bak-$STAMP" && echo "  moved aside: ${p#"$WT"/}"
 }
 
