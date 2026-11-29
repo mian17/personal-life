@@ -6,7 +6,8 @@
   "types": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./preference-action": "./src/preference-action.ts"
+    "./preference-action": "./src/preference-action.ts",
+    "./todo-switch": "./src/todo-switch.tsx"
   },
   "scripts": {
     "lint": "eslint .",

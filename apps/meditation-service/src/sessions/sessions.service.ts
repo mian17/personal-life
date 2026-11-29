@@ -1,16 +1,20 @@
-import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { IsNull, Repository, type SelectQueryBuilder } from 'typeorm';
+import { IsNull, Repository, type EntityManager, type SelectQueryBuilder } from 'typeorm';
 import { ENC_PREFIX, decryptField, encryptField } from '@life/crypto';
-import { DEFAULT_PAGE_LIMIT, KeysService, paginate } from '@life/service-kit';
+import { DEFAULT_PAGE_LIMIT, KeysService, oneLine, paginate } from '@life/service-kit';
 import { MEDITATION_CACHE, type MeditationCache } from '../cache/meditation-cache.js';
+import { MeditationTodoProducerService } from '../meditation-todo/meditation-todo-producer.service.js';
+import { GoalHistoryService, resolveGoal } from '../settings/goal-history.service.js';
 import { SettingsService } from '../settings/settings.service.js';
 import {
   MAX_WINDOW_DAYS,
   canBeFiledOn,
   dayDoneWindow,
   daysBetween,
+  goalReached,
+  liveMinutesOn,
   windowDayCount,
   type DayDone,
   type DayWindow,
@@ -61,6 +65,18 @@ export interface Sitting {
   /** `null` on a live sitting; a delete stamps this and never removes the row. */
   deletedAt: string | null;
   createdAt: string;
+}
+
+/** One sitting on its way into the database: its row, its own day, and the transaction it joins. */
+interface FiledSitting {
+  ownerSub: string;
+  /** The client's own local day, `YYYY-MM-DD` — never a server clock. */
+  day: string;
+  row: Session;
+  /** The minutes this sitting records, so the day's sum counts it exactly once. */
+  minutes: number;
+  /** The caller's transaction: the sitting and the tick it earns commit or roll back as one. */
+  manager: EntityManager;
 }
 
 /** One page of the owner's sitting log plus the cursor that continues it. */
@@ -136,7 +152,11 @@ function afterListPosition(row: StoredSitting, at: string[]): boolean {
  * touches the repository — the day window (`sessions:<from>:<to>`), the unbounded log
  * (`sessions:list`) and one sitting (`session:<id>`) — and each loader returns the ciphertext
  * rows as persisted (`## Cache Rules`). Writes go `database → generation bump`, so a read
- * landing mid-write cannot repopulate the new generation with pre-write rows. Deletion is a
+ * landing mid-write cannot repopulate the new generation with pre-write rows. A read taken
+ * **inside** a write never populates at all (`windowRowsInWrite`): its loader can see a row
+ * that has not committed, and storing that row would offer a rolled-back sitting to
+ * `daysDone` for the whole TTL — so an entry is only ever written from a read outside the
+ * transaction, and the cache holds committed rows only. Deletion is a
  * stamp, never a removal — the row stays and every read filters on `deletedAt IS NULL`, so a
  * deleted sitting leaves every list and detail read while remaining in `meditation.db`.
  *
@@ -145,11 +165,17 @@ function afterListPosition(row: StoredSitting, at: string[]): boolean {
  */
 @Injectable()
 export class SessionsService {
+  private readonly logger = new Logger(SessionsService.name);
+
   constructor(
     @InjectRepository(Session) private readonly sessions: Repository<Session>,
     @Inject(MEDITATION_CACHE) private readonly cache: MeditationCache,
     private readonly keys: KeysService,
     private readonly settings: SettingsService,
+    private readonly goalHistory: GoalHistoryService,
+    // The todo producer: a day that reaches its goal is owed a tick. Required, like every
+    // other dependency — a missing one is a wiring bug, not a mode.
+    private readonly todoProducer: MeditationTodoProducerService,
   ) {}
 
   /**
@@ -158,16 +184,23 @@ export class SessionsService {
    * The minutes are decided here, never taken from the caller: `recordedSitting` caps
    * them at the planned length however the elapsed time compares to it. An abandoned
    * sitting has no route here at all — nothing is sent for it, so nothing is written.
+   *
+   * The save and the tick the day has earned are one write: both go through one
+   * `EntityManager`, so a rollback takes the sitting and its intent together.
    */
   async record(ownerSub: string, dto: CreateSittingDto): Promise<Sitting> {
     const contents = recordedSitting(dto);
-    const row = await this.sealedRow(ownerSub, dto, filedDay(dto), contents);
-    const saved = await this.sessions.save(row);
+    const day = filedDay(dto);
+    const row = await this.sealedRow(ownerSub, dto, day, contents);
 
-    // Bump AFTER the insert: a read that lands during the write must not populate the new
-    // generation with pre-write rows, and a thrown insert never bumps.
+    const saved = await this.sessions.manager.connection.transaction((manager) =>
+      this.saveSittingAndTick({ ownerSub, day, row, minutes: contents.minutes, manager }),
+    );
+
+    // Bump AFTER the commit: a read that lands during the write must not populate the new
+    // generation with pre-write rows, and a thrown transaction never bumps.
     await this.cache.bumpGeneration(ownerSub);
-    return toSitting(toStoredSitting(saved), contents);
+    return toSitting(saved, contents);
   }
 
   /**
@@ -227,18 +260,127 @@ export class SessionsService {
   }
 
   /**
+   * Save the sitting, then enqueue the tick the sitting's day *crosses* into.
+   *
+   * The enqueue is unguarded on purpose: the producer guards its own decides, and a failure
+   * that escapes it rolls this transaction back — a tick that did not land is a sitting that
+   * did not land, never a saved sitting whose task went unlogged.
+   */
+  private async saveSittingAndTick(filing: FiledSitting): Promise<StoredSitting> {
+    const saved = toStoredSitting(await filing.manager.save(filing.row));
+    const crossedGoal = await this.goalCrossedOn(filing, saved.id);
+    if (crossedGoal !== null) {
+      await this.todoProducer.tick(filing.ownerSub, filing.day, crossedGoal, filing.manager);
+    }
+    return saved;
+  }
+
+  /**
+   * The goal `filing.day` crosses with the sitting being saved, or `null` when it crosses none.
+   *
+   * One tick per day, from the one sitting that earns it: the day held less than its goal
+   * before this sitting and holds at least it after. A day that already reached its goal
+   * crosses nothing on a further sitting, so sitting again on a finished day cannot tick it
+   * a second time — the occurrence pin makes a redelivery a no-op, not a second tick
+   * (`SPEC-meditation-todos` §8.3).
+   *
+   * Deciding this is guarded: telling todo-service about a sitting is worth a missed task,
+   * never a failed save. One ids-only line records the miss — no titles, no content.
+   */
+  private async goalCrossedOn(filing: FiledSitting, savedId: string): Promise<number | null> {
+    try {
+      const goalMinutes = await this.goalOn(filing.ownerSub, filing.day);
+      const minutesBeforeThisSitting = await this.minutesBeforeOn(filing, savedId);
+      const reachesGoalNow = goalReached(minutesBeforeThisSitting + filing.minutes, goalMinutes);
+      return !goalReached(minutesBeforeThisSitting, goalMinutes) && reachesGoalNow
+        ? goalMinutes
+        : null;
+    } catch (err) {
+      this.logger.warn(`goal tick skipped for ${filing.ownerSub}/${filing.day}: ${oneLine(err)}`);
+      return null;
+    }
+  }
+
+  /**
+   * The minutes the filing's day held before the sitting being saved — the sum it holds now,
+   * less that one sitting, which {@link minutesSatOn} has already counted exactly once
+   * whether the stored day set carried it or not.
+   */
+  private async minutesBeforeOn(filing: FiledSitting, savedId: string): Promise<number> {
+    return (await this.minutesSatOn(filing, savedId)) - filing.minutes;
+  }
+
+  /**
+   * The minutes sat on the filing's day, the sitting being saved counted exactly once.
+   *
+   * This read runs inside the sitting's own write, so it uses `windowRowsInWrite`: a hit may
+   * be used, but the loader's rows are never stored, because a row set that already carries
+   * the in-flight sitting would otherwise outlive a rollback. A hit taken before this insert
+   * cannot hold the in-hand sitting — it is added when the stored set does not carry its id.
+   * Decryption and the sum run after the hit, never inside the loader.
+   */
+  private async minutesSatOn(filing: FiledSitting, savedId: string): Promise<number> {
+    const rows = await this.windowRowsInWrite(filing.ownerSub, {
+      from: filing.day,
+      to: filing.day,
+    });
+    const storedSittings = await this.toSittings(filing.ownerSub, rows);
+    const satMinutes = liveMinutesOn(filing.day, storedSittings);
+    const alreadyCounted = storedSittings.some((sitting) => sitting.id === savedId);
+    return alreadyCounted ? satMinutes : satMinutes + filing.minutes;
+  }
+
+  /**
+   * The goal that applies on `day`: the newest history row on or before it, and the settings
+   * row's goal when no history row applies yet — never the goal as it stands today.
+   *
+   * Both reads come through their services' read-through caches and are decrypted after the
+   * hit, so nothing plaintext enters either entry.
+   */
+  private async goalOn(ownerSub: string, day: string): Promise<number> {
+    const applicable = resolveGoal(await this.goalHistory.findAll(ownerSub), day);
+    if (applicable !== null) return applicable;
+    return this.storedGoalMinutes(ownerSub);
+  }
+
+  /**
    * The window's live rows from the cache, or from the loader behind it.
    *
    * The window bounds are the fetch's identity and the only thing the key carries
    * (`meditation:<sub>:v<gen>:sessions:<from>:<to>`): one entry serves every filter and page
    * of the same window, and nothing request-shaped — a cursor, a limit — ever reaches it.
+   *
+   * This is the read side, so the loader's rows are stored: they were committed before the
+   * read began and every one of them carries its envelope.
    */
-  private windowRows(ownerSub: string, { from, to }: DayWindow): Promise<StoredSitting[]> {
+  private windowRows(ownerSub: string, window: DayWindow): Promise<StoredSitting[]> {
+    return this.windowRowsCachedBy(ownerSub, window, areCiphertextSittings);
+  }
+
+  /**
+   * The same window, read for a decision taken inside the caller's write, and never stored.
+   *
+   * The loader runs inside a transaction whose generation bump comes after the commit, so a
+   * row set that already carries the in-flight sitting would be written under the unchanged
+   * generation: a rollback then leaves a never-committed sitting reachable for the TTL, and
+   * the day-done answer counts minutes that were never saved. Storing nothing on this path is
+   * what keeps the entry's one invariant — it holds committed rows. A hit is still used.
+   */
+  private windowRowsInWrite(ownerSub: string, window: DayWindow): Promise<StoredSitting[]> {
+    return this.windowRowsCachedBy(ownerSub, window, storeNoRows);
+  }
+
+  /** One window read, over the loader that reads it and the guard on what may be stored. */
+  private windowRowsCachedBy(
+    ownerSub: string,
+    { from, to }: DayWindow,
+    cacheable: (rows: StoredSitting[]) => boolean,
+  ): Promise<StoredSitting[]> {
     return this.cache.getThrough(
       ownerSub,
       `sessions:${from}:${to}`,
       () => this.loadWindow(ownerSub, from, to),
-      { cacheable: areCiphertextSittings },
+      { cacheable },
     );
   }
 
@@ -349,6 +491,14 @@ function isCiphertextSitting(row: StoredSitting | null): boolean {
 
 function areCiphertextSittings(rows: StoredSitting[]): boolean {
   return rows.every(isCiphertextSitting);
+}
+
+/**
+ * The guard for a read taken inside a write: nothing it loaded may be stored, however good
+ * the rows look. `windowRowsInWrite` says why.
+ */
+function storeNoRows(): boolean {
+  return false;
 }
 
 function toStoredSitting(session: Session, recordedSeq: number | null = null): StoredSitting {

@@ -1,4 +1,4 @@
-import type { EntityManager } from 'typeorm';
+import type { CreateIntent, RenameIntent, TickIntent } from '@life/service-kit';
 import type { MealGroup } from '../entries/dto/create-entry.dto.js';
 
 /**
@@ -8,9 +8,30 @@ import type { MealGroup } from '../entries/dto/create-entry.dto.js';
  * asserted without a database and a producer can change its mind without
  * touching the wire form.
  *
+ * The wire half — the three destination names, the grant path, the intent shapes,
+ * and the rename token — is `@life/service-kit`'s (`outbox/todo-intents.ts`), shared
+ * with every other producer. What stays here is what only meals know: the groups a
+ * task exists for, the origin it writes under, its `originId`, and its title
+ * sentence.
+ *
  * Every function takes `today` from its caller. The day is always the client's,
  * never this process's (lesson 0019), so nothing below reads `Date.now()`.
  */
+
+/**
+ * The shared wire contract, re-exported for the suites that read it from this module
+ * rather than from `@life/service-kit`. Not a second declaration: the same symbols,
+ * passed through.
+ */
+export {
+  ORIGIN_GRANT_PATH,
+  TODOS_COMPLETE,
+  TODOS_CREATE,
+  TODOS_RENAME,
+  TODOS_RENAME_PRODUCER,
+} from '@life/service-kit';
+
+export type { CreateIntent, RenameIntent, TickIntent, TodoTitleRefresher } from '@life/service-kit';
 
 /** The meal groups that earn a daily task; `snack` does not (it has no rhythm). */
 export const TODO_GROUPS = ['breakfast', 'lunch', 'dinner'] as const;
@@ -18,64 +39,19 @@ export const TODO_GROUPS = ['breakfast', 'lunch', 'dinner'] as const;
 /** One group this service produces tasks for. */
 export type TodoGroup = (typeof TODO_GROUPS)[number];
 
-/** Logical destination for a create intent (`Outbox.destination`, not a URL). */
-export const TODOS_CREATE = 'todos.create';
-
-/** Logical destination for a tick intent. */
-export const TODOS_COMPLETE = 'todos.complete';
-
 /**
- * Logical destination for a rename intent: refresh an **open** task's title after
- * the owner changed their calorie target (`SPEC-todo-origin` §9.15 follow-up).
- */
-export const TODOS_RENAME = 'todos.rename';
-
-/**
- * The origin this service writes under, and the path it grants itself through.
+ * The origin this service writes under.
  *
- * Both are stated once here: the origin is the value `POST /api/todos/origin-grant`
- * is asked for, and the path is that route's own spelling. A producer that
- * hard-coded either at its call site would be a second opinion about a fact that
- * belongs to one place.
+ * Stated once here: the origin is the value `POST /api/todos/origin-grant` is asked
+ * for, and a producer that hard-coded it at its call site would be a second opinion
+ * about a fact that belongs to one place. The path beside it is the shared contract's.
  */
 export const MEAL_ORIGIN_SERVICE = 'meal-service';
-export const ORIGIN_GRANT_PATH = '/api/todos/origin-grant';
-
-/** `POST /api/todos/origin` body — the create-by-origin route's shape. */
-export interface CreateIntent {
-  title: string;
-  originId: string;
-  repeat: 'daily';
-  dueDate: string;
-}
-
-/** `POST /api/todos/origin/:originId/complete` body, plus the task it means. */
-export interface TickIntent {
-  title: string;
-  occurrence: string;
-  /**
-   * The task to tick. It travels *inside* the body because the BFF does the
-   * delivering and has no other way to know which todo a bare tick names — the
-   * route's own path parameter is built from this value.
-   */
-  originId: string;
-}
-
-/**
- * `POST /api/todos/origin/:originId/rename` body, plus the task it means.
- *
- * A rename is the tick's title refresh without the tick: same sentence, same task,
- * no occurrence — because a rename has no day.
- */
-export interface RenameIntent {
-  title: string;
-  originId: string;
-}
 
 /**
  * The producer's own id for one group's todo: `meal:<group>`.
  *
- * Stable across days on purpose. todo-service's `(ownerSub, originService,
+ * Stable across days on purpose. The destination's `(ownerSub, originService,
  * originId)` unique index means one row per group forever, so a redelivered
  * create answers 409 instead of making a second task, and nothing accumulates
  * as days pass.
@@ -139,26 +115,12 @@ export function renameIntent(group: TodoGroup, calories: number): RenameIntent {
   };
 }
 
-/**
- * DI token for the title refresh, declared here because this file sits on neither
- * side of the cycle that forces it: the producer injects `TargetService`, so
- * `TargetService` cannot import the producer's class — `emitDecoratorMetadata`
- * would evaluate that class while its own module is still initialising, which is a
- * reference error at boot. A token has no such problem: `TargetService` names only
- * this constant and the shape below.
- */
-export const TODOS_RENAME_PRODUCER = Symbol('TODOS_RENAME_PRODUCER');
-
-/** What a target write needs from the producer: re-title this owner's open tasks. */
-export interface TodoTitleRefresher {
-  refreshTitles(ownerSub: string, today: string, manager: EntityManager): Promise<void>;
-}
-
 /** Whether a logged entry's group has a task to tick. */
 export function isTodoGroup(group: MealGroup): group is TodoGroup {
   return (TODO_GROUPS as readonly string[]).includes(group);
 }
 
+/** `breakfast` -> `Breakfast`: the sentence's opening word, never the raw key. */
 function capitalise(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1);
 }

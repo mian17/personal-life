@@ -8,6 +8,7 @@ import {
   type SittingOutcome,
 } from '@/lib/meditation-api';
 import { cappedMinutes, minuteUnit, type BellChoice } from '@/lib/meditation-clock';
+import { kickPendingTodos } from '@/lib/outbox-relay';
 import { getToday } from '@/lib/today';
 
 /**
@@ -50,6 +51,10 @@ async function sendReport(report: SittingReport, outcome: SittingOutcome): Promi
     minutes: cappedMinutes(report.elapsedSeconds, report.plannedMinutes),
     outcome,
   });
+  // The sitting may have reached the day's goal, which is the moment meditation-service
+  // wants the task ticked. Best-effort, after the write: the sitting is recorded either
+  // way, and the drain must never fail the action that reported it.
+  kickPendingTodos();
   revalidatePath('/meditation');
 }
 

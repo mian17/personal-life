@@ -15,6 +15,17 @@ export const MEAL_TODO_DISCLOSURE =
   'dinner — and tick each one off as soon as you log something in that group.';
 
 /**
+ * The one sentence a user is shown when they let the meditation app write to their
+ * todos (`SPEC-meditation-todos` open question 1 — the wording is the user's).
+ *
+ * One task, not three: a sitting is a single daily act, so the sentence promises a
+ * count of one and says what ticks it, rather than listing parts the way meals does.
+ */
+export const MEDITATION_TODO_DISCLOSURE =
+  'Let meditation create one daily task in your todos and tick it off once you have ' +
+  'sat long enough to reach your goal that day.';
+
+/**
  * The one sentence a user is shown when they let the focus app pick a task to work
  * on from their todos (`SPEC-todo-origin` assumption 12, read direction).
  *

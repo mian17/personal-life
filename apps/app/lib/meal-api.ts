@@ -1,6 +1,7 @@
 import 'server-only';
 import type { NutrientVector } from '@life/nutrition';
 import { callService } from './client';
+import type { TodoProducer } from './outbox-relay';
 
 const MEAL_API_URL = process.env.MEAL_API_URL ?? 'http://127.0.0.1:3106';
 
@@ -444,50 +445,37 @@ export function setMealTodos(enabled: boolean, date: string): Promise<{ enabled:
 }
 
 /**
- * One intent meal-service still owes, as `GET /api/meal-todo/pending` serves it:
- * this service's delivery id, the logical destination (`todos.create` /
- * `todos.complete`), and the exact JSON body todo-service accepts.
+ * The meal-service queue the BFF's relay drains (`lib/outbox-relay.ts`): this service's
+ * name, its base, and the area its `pending`/`published` routes live under.
  *
- * The payload is forwarded verbatim — the relay reads two fields out of it to build
- * a route and sends nothing else, so there is no second place where the wire shape
- * of a todo intent is defined.
+ * A producer never sends its own intents — the origin grant is keyed to the BFF's own
+ * token — so it publishes its queue and the relay delivers. Both halves of that contract
+ * are stated in `lib/outbox-relay.ts`, which this descriptor feeds.
  */
-export interface PendingMealIntent {
-  id: string;
-  destination: string;
-  payload: string;
-}
+export const MEAL_TODO_PRODUCER: TodoProducer = {
+  service: 'meal-service',
+  base: MEAL_API_URL,
+  area: '/api/meal-todo',
+};
 
 /**
- * One row's outcome after a delivery attempt (`POST /api/meal-todo/published`).
- * `published: false` keeps the row pending and carries the reason, so a queue that
- * cannot drain stays diagnosable instead of silently stuck.
+ * The writes below that meal-service answers by enqueuing a todo intent, so the server
+ * action that awaits one owes the queue a `kickPendingTodos()` (`AGENTS.md` Contract 2,
+ * Rule 6).
+ *
+ * A name belongs here only when the service enqueues during that write: a target save
+ * re-titles every group's open task (`refreshTitles`), a logged entry ticks the group it
+ * landed in (`noteEntryLogged`), and the todo switch seeds the day's creates. Reads, the
+ * entry PATCH (a snapshot edit that enqueues nothing) and the food catalog writes are absent.
+ *
+ * `scripts/arch-check.mjs` rule 9 reads this list against every `'use server'` file, so the
+ * declaration is what makes the rule cover a new write instead of drifting past it.
  */
-export interface MealIntentOutcome {
-  id: string;
-  published: boolean;
-  lastError?: string;
-}
-
-/**
- * `GET /api/meal-todo/pending` — the intents this owner still owes, oldest first.
- * Owner-scoped by the forwarded token, so this can only ever read the caller's own
- * queue.
- */
-export function listPendingMealIntents(): Promise<{ intents: PendingMealIntent[] }> {
-  return call<{ intents: PendingMealIntent[] }>('/api/meal-todo/pending');
-}
-
-/**
- * `POST /api/meal-todo/published` — report a whole batch's outcomes in one call.
- * The service writes each row owner-scoped, so an id from another owner is ignored.
- */
-export function markMealIntents(outcomes: MealIntentOutcome[]): Promise<{ updated: number }> {
-  return call<{ updated: number }>('/api/meal-todo/published', {
-    method: 'POST',
-    body: JSON.stringify({ records: outcomes }),
-  });
-}
+export const MEAL_TODO_WRITES: readonly string[] = [
+  'putMealProfile',
+  'createMealEntry',
+  'setMealTodos',
+];
 
 export function createSavedMeal(input: CreateSavedMealInput): Promise<SavedMeal> {
   return call<SavedMeal>('/api/saved-meals', { method: 'POST', body: JSON.stringify(input) });

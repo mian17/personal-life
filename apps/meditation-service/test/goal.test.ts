@@ -9,7 +9,7 @@ import {
 } from '../src/settings/goal.js';
 
 /**
- * The goal range (`SPEC-meditation-app` §1): default 15, any whole minute 15–480. Every
+ * The goal range (`SPEC-meditation-app` §1): default 15, any whole minute 1–1440. Every
  * bound is asserted at its exact edge value — the clamp is the only thing standing between
  * a stored goal and a goal the app cannot render.
  */
@@ -20,19 +20,18 @@ describe('clampGoal', () => {
   });
 
   it('lifts a goal below the floor to the floor', () => {
-    expect(clampGoal(7)).toBe(GOAL_MIN_MINUTES);
     expect(clampGoal(0)).toBe(GOAL_MIN_MINUTES);
     expect(clampGoal(-30)).toBe(GOAL_MIN_MINUTES);
   });
 
   it('pulls a goal above the ceiling back to the ceiling', () => {
-    expect(clampGoal(495)).toBe(GOAL_MAX_MINUTES);
+    expect(clampGoal(1441)).toBe(GOAL_MAX_MINUTES);
     expect(clampGoal(10_000)).toBe(GOAL_MAX_MINUTES);
   });
 
   it('keeps both bounds exactly as given', () => {
-    expect(clampGoal(GOAL_MIN_MINUTES)).toBe(15);
-    expect(clampGoal(GOAL_MAX_MINUTES)).toBe(480);
+    expect(clampGoal(GOAL_MIN_MINUTES)).toBe(1);
+    expect(clampGoal(GOAL_MAX_MINUTES)).toBe(1440);
   });
 
   it('stores a typed minute as typed, with no grid to snap to', () => {
@@ -41,6 +40,8 @@ describe('clampGoal', () => {
     expect(clampGoal(37)).toBe(37);
     expect(clampGoal(38)).toBe(38);
     expect(clampGoal(200)).toBe(200);
+    // A goal may be a long sitting: half a day is stored as half a day.
+    expect(clampGoal(720)).toBe(720);
   });
 
   it('rounds a fractional goal to the nearest whole minute', () => {
