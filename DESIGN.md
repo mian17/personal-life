@@ -247,4 +247,3 @@ True by construction; a violation is a bug rather than a choice.
 | Incident lessons (27 files, read before repeating a mistake) | [`docs/lessons/`](docs/lessons/)                                                             |
 | Deploy, restore, e2e, ops runbooks                           | [`docs/runbooks/`](docs/runbooks/)                                                           |
 | Backmerge procedure                                          | [`docs/ops/backmerge.md`](docs/ops/backmerge.md)                                             |
-| Research notes and open design questions                     | [`docs/research/`](docs/research/)                                                           |

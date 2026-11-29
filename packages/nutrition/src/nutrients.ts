@@ -1,16 +1,16 @@
 /**
  * `@life/nutrition` — the nutrient vocabulary every consumer shares.
  *
- * The 27 fields and their units come from `docs/research/nutrients-loseit.md` §0.1,
- * which locked them with the user. This module exists so the service that sums a day
- * and the UI that renders it cannot disagree: the table is declared once, here, and
- * both sides derive from it.
+ * The 27 fields and their units are the USDA FoodData Central reference set, in the
+ * order the table below fixes. This module exists so the service that sums a day and
+ * the UI that renders it cannot disagree: the table is declared once, here, and both
+ * sides derive from it.
  */
 
 /** Closed unit vocabulary. `mcg` is ASCII, never `µg`. */
 export type NutrientUnit = 'kcal' | 'g' | 'mg' | 'mcg' | 'ml';
 
-/** The 27 nutrient keys, camelCase, in §0.1 order (mirrors `NUTRIENTS`). */
+/** The 27 nutrient keys, camelCase, in the table's order (mirrors `NUTRIENTS`). */
 export type Nutrient =
   | 'calories'
   | 'fat'
@@ -48,9 +48,10 @@ export interface NutrientInfo {
 }
 
 /**
- * The 27 nutrients in the exact order agreed in `nutrients-loseit.md` §0.1. Order is
- * part of the contract: the UI renders rows from this array, so it is never sorted.
- * (Water is §0.1 row 28 but day-level only, so it is not part of the food vocabulary.)
+ * The 27 nutrients in the exact order agreed with the user. Order is part of the
+ * contract: the UI renders rows from this array, so it is never sorted. (Water is the
+ * reference table's row 28 but day-level only, so it is not part of the food
+ * vocabulary.)
  */
 export const NUTRIENTS: readonly NutrientInfo[] = [
   { key: 'calories', label: 'Calories', unit: 'kcal' },

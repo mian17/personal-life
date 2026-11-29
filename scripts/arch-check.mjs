@@ -2,7 +2,7 @@
 /**
  * Fail on an architecture violation that a static read can prove.
  *
- * Seven rules are mechanical, so they are checked here instead of in a review:
+ * Eight rules are mechanical, so they are checked here instead of in a review:
  *
  *   RULE 3 — one database per service. Two services may not resolve to the same
  *            store (the same mount holding the SQLite file, the same SQLite file
@@ -31,6 +31,10 @@
  *            that awaits a function its producer module lists as a write must
  *            also call `kickPendingTodos()`, because no service can deliver the
  *            intent itself.
+ *   RULE 10 — a run artifact is never committed: no tracked path lives under
+ *            `docs/handoffs/` or `docs/research/`, because a handoff and a research
+ *            note are scratch for the run that wrote them. The run read them that
+ *            week; a later reader finds them describing a tree that has moved.
  *
  * Rules 1 and 2 of AGENTS.md Contract 2 — every read flow goes through the cache's
  * `getThrough` loader, and the cache holds serialized rows (ciphertext), not
@@ -1053,7 +1057,50 @@ export function checkProducerWritesDrain(worktree) {
   ];
 }
 
-/** Every finding across the seven rules, in rule order. */
+/** The directories whose every file is a run's output: gitignored, never a shipping artifact. */
+const RUN_ARTIFACT_DIRECTORIES = ['docs/handoffs/', 'docs/research/'];
+
+/** Every path git tracks in the worktree; a `git` that cannot answer raises `InputError`. */
+function trackedPaths(worktree) {
+  return reportedLines(git(worktree, ['ls-files']));
+}
+
+/** True for a tracked path inside a directory a run writes and does not commit. */
+function isRunArtifact(path) {
+  return RUN_ARTIFACT_DIRECTORIES.some((directory) => path.startsWith(directory));
+}
+
+/** Rule 10's message: the path, and where that content belonged instead. */
+function runArtifactMessage(path) {
+  return `${path} is a run artifact and may not be committed: run output belongs in the gitignored scratch dirs`;
+}
+
+/**
+ * RULE 10 — a run artifact is never committed.
+ *
+ * The failure it prevents: `docs/handoffs/` and `docs/research/` were tracked, and
+ * between them they held eleven files written for the run that produced them — an
+ * audit of the docs tree, one run's coverage handoff, and nine research notes gathered
+ * before any code was written. A tracked report reads as current long after the branch
+ * it described, so the next reader trusts a snapshot of a tree that has moved, and
+ * every run that adds one grows the repository by prose nobody re-reads. Both
+ * directories are gitignored now, so a commit only ever records one by force — or by
+ * being there before the ignore line.
+ *
+ * Whole-tree, not diff-scoped like rules 3, 4, 6, 8 and 9: the tracked set is the
+ * subject, so a note committed ten branches ago is reported whichever branch is being
+ * reviewed. A path carries no line of its own, so every finding points at the file's
+ * first line. A worktree git cannot answer for raises the same `InputError` the rest of
+ * the checker does, never a silent pass.
+ */
+export function checkRunArtifactsAreUntracked(worktree) {
+  return trackedPaths(worktree).flatMap((path) => {
+    if (!isRunArtifact(path)) return [];
+    return [finding(path, 1, 10, runArtifactMessage(path))];
+  });
+}
+
+/** Every finding across the eight rules, in rule order. */
 export function runChecks({ worktree, base }) {
   return [
     ...checkDatabasePerService(worktree),
@@ -1063,6 +1110,7 @@ export function runChecks({ worktree, base }) {
     ...checkNoSelfHostedRunners(worktree),
     ...checkDevDatabaseIsScratch(worktree),
     ...checkProducerWritesDrain(worktree),
+    ...checkRunArtifactsAreUntracked(worktree),
   ];
 }
 

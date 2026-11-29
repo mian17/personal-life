@@ -246,4 +246,3 @@ food, at `servingGrams: 100` with the confirmed vector un-scaled back to that ba
 - Production: `docs/runbooks/deploy-meal-nutrition.md`
 - Specs: `docs/specs/SPEC-photo-identity.md`, `docs/specs/SPEC-usda-source.md`,
   `docs/specs/SPEC-meal-capture-grams.md`
-- Research: `docs/research/usda-fdc-api.md`
