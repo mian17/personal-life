@@ -9,7 +9,7 @@ import { VERIFIER_ENV } from './service-config.js';
  * a half-configured service never starts serving. `FEEDBACK_DB_URL` is enforced
  * by `AppModule` and `FEEDBACK_MASTER_KEY` by `KeysModule`'s key factory.
  */
-export async function createApp(): Promise<INestApplication> {
+export function createApp(): Promise<INestApplication> {
   resolveVerifierConfig(VERIFIER_ENV);
   return createServiceApplication(AppModule, { verifierEnv: VERIFIER_ENV });
 }

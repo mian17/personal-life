@@ -772,7 +772,7 @@ function workflowFiles(worktree) {
   if (!existsSync(directory)) return [];
   return readdirSync(directory)
     .filter((entry) => entry.endsWith('.yml') || entry.endsWith('.yaml'))
-    .sort()
+    .sort((a, b) => a.localeCompare(b))
     .map((entry) => join('.github', 'workflows', entry));
 }
 

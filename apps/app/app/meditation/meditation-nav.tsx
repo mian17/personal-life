@@ -10,10 +10,8 @@ import { ChartColumn } from 'lucide-react';
 export function MeditationNav() {
   return navActions(
     'meditation',
-    <>
-      <IconLink href="/meditation/stats" label="Stats" variant="bare">
-        <ChartColumn size={20} aria-hidden />
-      </IconLink>
-    </>,
+    <IconLink href="/meditation/stats" label="Stats" variant="bare">
+      <ChartColumn size={20} aria-hidden />
+    </IconLink>,
   );
 }

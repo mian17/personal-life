@@ -8,7 +8,7 @@ import { resolveDatabasePath, VERIFIER_ENV } from './service-config.js';
  * (`SPEC-service-kernel`): verifier config resolves up front, and the SQLite
  * directory exists before TypeORM opens the file.
  */
-export async function createApp(): Promise<INestApplication> {
+export function createApp(): Promise<INestApplication> {
   resolveVerifierConfig(VERIFIER_ENV);
   return createServiceApplication(AppModule, {
     sqlitePath: resolveDatabasePath(),
