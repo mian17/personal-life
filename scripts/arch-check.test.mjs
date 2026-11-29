@@ -1,5 +1,5 @@
 /**
- * Guards the six mechanical architecture rules in `scripts/arch-check.mjs`.
+ * Guards the eight mechanical architecture rules in `scripts/arch-check.mjs`.
  *
  * Rule 3 (one database per service) and rule 4 (the designated engine) judge the
  * topology on disk, so each is fed a throwaway worktree holding only the files
@@ -20,7 +20,11 @@
  * declared writes beside its descriptor and one server-action file that awaits such a
  * write — with and without the kick — plus a file awaiting a function the list does not
  * name; it reads the real checkout too, because the rule exists to catch a real action
- * that forgets. The usage cases drive the script as a child process,
+ * that forgets. Rule 10 (a run artifact is never committed) needs a real git index, so
+ * each case is a `git init` fixture: a tracked note under `docs/research/`, a tracked
+ * handoff under `docs/handoffs/`, and a fixture tracking neither. It also reads the real
+ * checkout, which proves the directories are gone from the index rather than merely
+ * deleted on disk. The usage cases drive the script as a child process,
  * because exit code and stderr are what they assert.
  *
  * Run: npm run test:arch
@@ -41,6 +45,7 @@ import {
   checkEnvForwarding,
   checkNoSelfHostedRunners,
   checkProducerWritesDrain,
+  checkRunArtifactsAreUntracked,
   findCrossServiceFindings,
 } from './arch-check.mjs';
 
@@ -676,4 +681,52 @@ test('rule 9: a producer module with no declared writes list is a finding, not a
 
 test('rule 9: today’s tree drains every write its producer modules declare', () => {
   assert.deepEqual(checkProducerWritesDrain(REPO), []);
+});
+
+test('rule 10: a tracked research note is a run artifact, so it is a violation', () => {
+  const { root } = gitFixture({ 'docs/research/usda-fdc-api.md': '# FoodData Central\n' });
+
+  try {
+    const findings = checkRunArtifactsAreUntracked(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 10);
+    assert.equal(findings[0].file, 'docs/research/usda-fdc-api.md');
+    assert.equal(findings[0].line, 1);
+    assert.match(
+      findings[0].message,
+      /docs\/research\/usda-fdc-api\.md is a run artifact and may not be committed/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 10: a tracked handoff is the same violation, under its own directory', () => {
+  const { root } = gitFixture({ 'docs/handoffs/HANDOFF-x.md': '# Handoff\n' });
+
+  try {
+    const findings = checkRunArtifactsAreUntracked(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].file, 'docs/handoffs/HANDOFF-x.md');
+    assert.match(findings[0].message, /run output belongs in the gitignored scratch dirs/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 10: a tree tracking neither directory is silent', () => {
+  const { root } = gitFixture({
+    'docs/lessons/a-lesson.md': '# Lesson\n',
+    'docs/runbooks/a-runbook.md': '# Runbook\n',
+  });
+
+  try {
+    assert.deepEqual(checkRunArtifactsAreUntracked(root), []);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 10: today’s checkout tracks no run artifact', () => {
+  assert.deepEqual(checkRunArtifactsAreUntracked(REPO), []);
 });
