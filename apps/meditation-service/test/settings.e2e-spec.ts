@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import { ENC_PREFIX } from '@life/crypto';
+import { GOAL_MAX_MINUTES, GOAL_MIN_MINUTES } from '../src/settings/goal.js';
 import { JwtTestHarness } from './jwt-harness.js';
 import {
   startMeditationApp,
@@ -13,7 +14,7 @@ import {
  * The settings slice over HTTP (`SPEC-meditation-app` §1, §4 assumption 6): one row
  * per owner holding the daily goal, the planned length, and the bell configuration,
  * stored as an `enc.v1.` envelope in `meditation.db` so it survives a restart, with
- * the goal clamped to the 15-minute grid and the bells validated against their bounds.
+ * the goal clamped into its minute range and the bells validated against their bounds.
  *
  * The suite runs the direct-DB path (`REDIS_URL` unset), so a value read back after a
  * restart came from the file, not from a cache. The cached ciphertext shape and the
@@ -123,8 +124,8 @@ describe('Settings (e2e)', () => {
       return response.body.goalMinutes as number;
     };
 
-    expect(await storedGoal(7)).toBe(15);
-    expect(await storedGoal(495)).toBe(480);
+    expect(await storedGoal(0)).toBe(GOAL_MIN_MINUTES);
+    expect(await storedGoal(10_000)).toBe(GOAL_MAX_MINUTES);
     expect(await storedGoal(22)).toBe(22);
     expect(await storedGoal(23)).toBe(23);
   });

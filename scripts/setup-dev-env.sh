@@ -85,12 +85,14 @@ FEEDBACK_DB_PASSWORD=${FB_DB_PW}
 FEEDBACK_RABBITMQ_PASSWORD=${FB_MQ_PW}
 FEEDBACK_DB_URL=postgresql://feedback:${FB_DB_PW}@127.0.0.1:5433/feedback
 RABBITMQ_URL=amqp://feedback:${FB_MQ_PW}@127.0.0.1:5673
-# --- focus-service: SQLite beside the other file-backed services
-FOCUS_DB_PATH=data/focus.db
-# --- meditation-service: the same file-backed shape, its own file.
+# --- focus-service: SQLite beside the other file-backed services.
+# The variable is focus's own; the dev filename is the shared one, so every dev
+# database a run leaves behind is called scratch.db.
+FOCUS_DB_PATH=data/scratch.db
+# --- meditation-service: the same file-backed shape, and the same dev filename.
 # Relative, so it lands under the workspace's own data/ (the app factory makes the
 # directory); a sitting's numbers are enc.v1. envelopes under MEDITATION_MASTER_KEY.
-MEDITATION_DB_PATH=data/meditation.db
+MEDITATION_DB_PATH=data/scratch.db
 
 # --- todo-service -----------------------------------------------------------
 TODO_TIMEZONE=Asia/Ho_Chi_Minh

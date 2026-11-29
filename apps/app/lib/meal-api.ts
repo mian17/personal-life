@@ -458,6 +458,25 @@ export const MEAL_TODO_PRODUCER: TodoProducer = {
   area: '/api/meal-todo',
 };
 
+/**
+ * The writes below that meal-service answers by enqueuing a todo intent, so the server
+ * action that awaits one owes the queue a `kickPendingTodos()` (`AGENTS.md` Contract 2,
+ * Rule 6).
+ *
+ * A name belongs here only when the service enqueues during that write: a target save
+ * re-titles every group's open task (`refreshTitles`), a logged entry ticks the group it
+ * landed in (`noteEntryLogged`), and the todo switch seeds the day's creates. Reads, the
+ * entry PATCH (a snapshot edit that enqueues nothing) and the food catalog writes are absent.
+ *
+ * `scripts/arch-check.mjs` rule 9 reads this list against every `'use server'` file, so the
+ * declaration is what makes the rule cover a new write instead of drifting past it.
+ */
+export const MEAL_TODO_WRITES: readonly string[] = [
+  'putMealProfile',
+  'createMealEntry',
+  'setMealTodos',
+];
+
 export function createSavedMeal(input: CreateSavedMealInput): Promise<SavedMeal> {
   return call<SavedMeal>('/api/saved-meals', { method: 'POST', body: JSON.stringify(input) });
 }

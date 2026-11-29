@@ -149,6 +149,25 @@ export const MEDITATION_TODO_PRODUCER: TodoProducer = {
 };
 
 /**
+ * The writes below that meditation-service answers by enqueuing a todo intent, so the
+ * server action that awaits one owes the queue a `kickPendingTodos()`
+ * (`AGENTS.md` Contract 2, Rule 6).
+ *
+ * A name belongs here only when the service enqueues during that write: `PUT /settings`
+ * re-titles the open task (`refreshTitles`), `POST /sessions` ticks the day a sitting
+ * crosses, and the todo switch seeds the day's create. Reads and the sitting delete enqueue
+ * nothing and are absent.
+ *
+ * `scripts/arch-check.mjs` rule 9 reads this list against every `'use server'` file, so the
+ * declaration is what makes the rule cover a new write instead of drifting past it.
+ */
+export const MEDITATION_TODO_WRITES: readonly string[] = [
+  'saveSettings',
+  'recordSitting',
+  'setMeditationTodos',
+];
+
+/**
  * The consent evidence the service stored when the owner turned the integration on: the
  * sentence they were shown, its sha256 hex, and whether that sentence is still the
  * wording this build shows (`SPEC-todo-origin` assumption 12).

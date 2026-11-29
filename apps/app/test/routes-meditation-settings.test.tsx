@@ -11,6 +11,7 @@ jest.mock('@/lib/meditation-api', () => ({
   saveSettings: jest.fn(),
   getMeditationTodos: jest.fn(),
 }));
+jest.mock('@/lib/outbox-relay', () => ({ kickPendingTodos: jest.fn() }));
 jest.mock('@/app/feedback-actions', () => ({ submitFeedbackAction: jest.fn() }));
 jest.mock('@/app/meditation-todo-actions', () => ({ setMeditationTodosAction: jest.fn() }));
 
@@ -25,6 +26,7 @@ import {
   saveSettings,
   type SettingsRow,
 } from '@/lib/meditation-api';
+import { kickPendingTodos } from '@/lib/outbox-relay';
 import MeditationSettingsPage from '@/app/meditation/settings/page';
 import { MeditationTodoSwitch } from '@/app/meditation/settings/meditation-todo-toggle';
 import { DailyGoalForm } from '@/app/meditation/settings/daily-goal-form';
@@ -48,6 +50,21 @@ const mockedSetMeditationTodos = setMeditationTodosAction as jest.MockedFunction
 >;
 const mockedRedirect = redirect as jest.MockedFunction<typeof redirect>;
 const mockedRevalidatePath = revalidatePath as jest.MockedFunction<typeof revalidatePath>;
+const mockedKick = kickPendingTodos as jest.Mock;
+
+/**
+ * Next's own `redirect()` ends the response by throwing its control-flow error, so nothing
+ * after a refused save runs. The mock has to behave the same way, or a test would see the
+ * action carry on past the refusal it is meant to prove the absence of.
+ */
+const REDIRECT_SIGNAL = Object.assign(new Error('NEXT_REDIRECT'), { digest: 'NEXT_REDIRECT' });
+
+/** Make `redirect()` throw for one test, the way it does in a real request. */
+function redirecting(): void {
+  mockedRedirect.mockImplementation(() => {
+    throw REDIRECT_SIGNAL;
+  });
+}
 
 /** A stored row whose sitting length and bells this page never shows, so a save has to carry them. */
 const STORED: SettingsRow = {
@@ -200,13 +217,13 @@ describe('/meditation/settings through the shared shell', () => {
     expect(html).toContain('Personal Life · prototype');
   });
 
-  it('takes the goal as a typed whole minute from 15 to 480', async () => {
+  it('takes the goal as a typed whole minute from 1 to 1440', async () => {
     const html = await renderPage();
     const field = inputMarkup(html, 'goalMinutes');
 
     expect(field).toContain('type="number"');
-    expect(inputNumber(html, 'goalMinutes', 'min')).toBe(15);
-    expect(inputNumber(html, 'goalMinutes', 'max')).toBe(480);
+    expect(inputNumber(html, 'goalMinutes', 'min')).toBe(1);
+    expect(inputNumber(html, 'goalMinutes', 'max')).toBe(1440);
     expect(inputNumber(html, 'goalMinutes', 'step')).toBe(1);
   });
 
@@ -258,10 +275,12 @@ describe('/meditation/settings through the shared shell', () => {
   });
 
   it('refuses an empty or out-of-range field instead of writing it', async () => {
+    redirecting();
     const page = await renderPageElement();
+    const saveGoal = goalForm(page).props.action;
 
-    await goalForm(page).props.action(formData({ goalMinutes: '' }));
-    await goalForm(page).props.action(formData({ goalMinutes: '501' }));
+    await expect(saveGoal(formData({ goalMinutes: '' }))).rejects.toThrow('NEXT_REDIRECT');
+    await expect(saveGoal(formData({ goalMinutes: '1441' }))).rejects.toThrow('NEXT_REDIRECT');
 
     expect(mockedSaveSettings).not.toHaveBeenCalled();
     expect(mockedRedirect).toHaveBeenCalledTimes(2);
@@ -269,10 +288,14 @@ describe('/meditation/settings through the shared shell', () => {
   });
 
   it('sends a refused write back to the page flagged instead of reporting a save', async () => {
+    redirecting();
     mockedSaveSettings.mockRejectedValue(new Error('meditation-service is down'));
 
     const page = await renderPageElement();
-    await goalForm(page).props.action(formData({ goalMinutes: '60' }));
+
+    await expect(goalForm(page).props.action(formData({ goalMinutes: '60' }))).rejects.toThrow(
+      'NEXT_REDIRECT',
+    );
 
     expect(mockedRedirect).toHaveBeenCalledWith('/meditation/settings?error=save');
   });
@@ -282,6 +305,50 @@ describe('/meditation/settings through the shared shell', () => {
       'Could not save your settings. Try again.',
     );
     expect(await renderPage()).not.toContain('Could not save your settings.');
+  });
+});
+
+/**
+ * The save's second obligation: meditation-service enqueued a `todos.rename` inside the goal
+ * write, so the action owes the queue a drain. Order is the whole point — a kick that ran before
+ * the write, or one that ran after a refusal, would deliver a rename for a goal that never landed
+ * — and `/todos` has to be revalidated or the renamed row stays a stale list entry.
+ */
+describe('the goal save drains the rename it caused', () => {
+  /** The goal form's action, as the page renders it for the stored row. */
+  async function goalSaveAction(): Promise<(form: FormData) => Promise<void>> {
+    return goalForm(await renderPageElement()).props.action;
+  }
+
+  it('kicks the drain once, after the goal write resolved', async () => {
+    const saveGoal = await goalSaveAction();
+
+    await saveGoal(formData({ goalMinutes: '60' }));
+
+    expect(mockedKick).toHaveBeenCalledTimes(1);
+    expect(mockedKick.mock.invocationCallOrder[0]).toBeGreaterThan(
+      mockedSaveSettings.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('revalidates the todos list the rename changes, as well as the settings screen', async () => {
+    const saveGoal = await goalSaveAction();
+
+    await saveGoal(formData({ goalMinutes: '60' }));
+
+    expect(mockedRevalidatePath).toHaveBeenCalledWith('/meditation/settings');
+    expect(mockedRevalidatePath).toHaveBeenCalledWith('/todos');
+  });
+
+  it('kicks nothing and revalidates nothing when the write is refused', async () => {
+    redirecting();
+    mockedSaveSettings.mockRejectedValue(new Error('meditation-service is down'));
+    const saveGoal = await goalSaveAction();
+
+    await expect(saveGoal(formData({ goalMinutes: '60' }))).rejects.toThrow('NEXT_REDIRECT');
+
+    expect(mockedKick).not.toHaveBeenCalled();
+    expect(mockedRevalidatePath).not.toHaveBeenCalled();
   });
 });
 

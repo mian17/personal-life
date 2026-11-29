@@ -85,7 +85,7 @@ export class BellsDto {
  * a body carrying it: ownership comes from `@Principal()` only.
  *
  * Both minutes fields accept any non-negative whole number and are clamped into
- * range on the way in, so 7 is stored as 15 and 495 as 480 instead of being refused.
+ * range on the way in, so 0 is stored as 1 and 2000 as 1440 instead of being refused.
  * A negative length is the one thing that cannot mean anything.
  */
 export class SettingsDto {

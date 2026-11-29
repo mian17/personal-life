@@ -2,7 +2,7 @@
 /**
  * Fail on an architecture violation that a static read can prove.
  *
- * Five rules are mechanical, so they are checked here instead of in a review:
+ * Seven rules are mechanical, so they are checked here instead of in a review:
  *
  *   RULE 3 — one database per service. Two services may not resolve to the same
  *            store (the same mount holding the SQLite file, the same SQLite file
@@ -22,17 +22,26 @@
  *            pull request from a fork as well, so a `self-hosted` label would
  *            hand a stranger the owner's machine. Comments are not judged, and
  *            every trigger is — a job reachable by hand is still reachable.
+ *   RULE 8 — in development every service's database is `scratch.db` (AGENTS.md
+ *            Contract 2, Rule 5): the dev generator's template may assign a
+ *            `*_DB_PATH` no name but `data/scratch.db`, so a run leaves one
+ *            uniformly-named file per service. The services' production defaults
+ *            are not judged.
+ *   RULE 9 — every BFF write that enqueues an intent drains it: a server action
+ *            that awaits a function its producer module lists as a write must
+ *            also call `kickPendingTodos()`, because no service can deliver the
+ *            intent itself.
  *
  * Rules 1 and 2 of AGENTS.md Contract 2 — every read flow goes through the cache's
  * `getThrough` loader, and the cache holds serialized rows (ciphertext), not
  * decrypted DTOs — need a reader, so they are not here, and there is no flag that
  * pretends otherwise. `.agents/skills/arch-boundary/SKILL.md` carries them.
  *
- * Rules 3, 4 and 6 judge the resulting topology (compose.yaml plus the sources on
- * disk), never the diff: a branch that moves a service onto a shared file is a
- * violation even when its own line looks harmless, and a variable compose.yaml
- * never forwards is dead in the deployed artifact no matter which branch dropped
- * it.
+ * Rules 3, 4, 6, 8 and 9 judge the resulting topology (compose.yaml, the sources on
+ * disk and the dev generator), never the diff: a branch that moves a service onto a
+ * shared file is a violation even when its own line looks harmless, and a variable
+ * compose.yaml never forwards is dead in the deployed artifact no matter which branch
+ * dropped it.
  *
  * Exit 0 clean, 1 violations, 2 bad usage or a failed `git` call.
  *
@@ -40,7 +49,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, join, normalize, relative, resolve } from 'node:path';
+import { basename, dirname, join, normalize, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 /**
@@ -789,7 +798,262 @@ export function checkNoSelfHostedRunners(worktree) {
   });
 }
 
-/** Every finding across the five rules, in rule order. */
+/** The opener of the generator's heredoc: `cat > "$TEMPLATE" <<EOF`. */
+const TEMPLATE_OPENER = '<<EOF';
+
+/** The line that closes it. Only the body between the two is the template. */
+const TEMPLATE_CLOSER = 'EOF';
+
+/** A `NAME=value` line pointing a service at a database file. */
+const DB_PATH_ASSIGNMENT = /^([A-Z_]*DB_PATH)=(.+)$/;
+
+/** The lines of the generator's heredoc body, numbered as its own file spells them. */
+function templateLines(script) {
+  const lines = linesOf(script).map((text, index) => ({ text, line: index + 1 }));
+  const opener = lines.findIndex((entry) => entry.text.includes(TEMPLATE_OPENER));
+  if (opener === -1) return [];
+
+  const closer = lines.findIndex(
+    (entry, index) => index > opener && entry.text.trim() === TEMPLATE_CLOSER,
+  );
+  return lines.slice(opener + 1, closer === -1 ? undefined : closer);
+}
+
+/** Every database path the template hands a service, with the line carrying it. */
+function dbPathAssignmentsIn(script) {
+  return templateLines(script).flatMap(({ text, line }) => {
+    const match = DB_PATH_ASSIGNMENT.exec(stripComment(text));
+    if (match === null) return [];
+    return [{ variable: match[1], value: match[2].trim(), line }];
+  });
+}
+
+/** Rule 8's message: the variable, the file it names, and the one name allowed. */
+function scratchMessage(variable, value) {
+  return `${variable} points dev at ${value}; every dev database is data/scratch.db`;
+}
+
+/**
+ * RULE 8 — in development every service's database is `scratch.db`.
+ *
+ * The failure it prevents: four services read the one shared `DB_PATH`, so their dev
+ * runs all land in `data/scratch.db` inside their own workspace. focus and
+ * meditation each read a variable of their own, and a template that pointed them at
+ * `data/focus.db` and `data/meditation.db` left one dev run with three
+ * differently-named files — so "reset the dev data" began with working out which
+ * service wrote which name. One name makes it one shape.
+ *
+ * Only the generator's template is judged: `scripts/setup-dev-env.sh` is the source
+ * `.env.development` is copied from, so a `*_DB_PATH` line inside its heredoc is a
+ * dev value by construction. The services' code defaults name their production
+ * files on purpose and are never read here, which is why `data/focus.db` in
+ * `compose.yaml` is the rule being obeyed, not broken.
+ *
+ * A value's basename is what a dev run leaves behind, so `./data/scratch.db` passes
+ * and `data/meditation.db` does not. Topology-scoped like rules 3, 4 and 6, not
+ * diff-scoped: the template on disk is the subject, so a feature-named file reaches
+ * a dev run whichever branch added it. A worktree with no generator has no template
+ * to misname and is silent.
+ */
+export function checkDevDatabaseIsScratch(worktree) {
+  const file = join('scripts', 'setup-dev-env.sh');
+  const path = join(worktree, file);
+  if (!existsSync(path)) return [];
+
+  return dbPathAssignmentsIn(readFileSync(path, 'utf8')).flatMap(({ variable, value, line }) => {
+    if (basename(value) === 'scratch.db') return [];
+    return [finding(file, line, 8, scratchMessage(variable, value))];
+  });
+}
+
+/** The descriptor a module exports to declare itself a producer; the pattern is its name's tail. */
+const PRODUCER_DESCRIPTOR = /export\s+const\s+([A-Za-z_$][\w$]*)_TODO_PRODUCER\b/;
+
+/** The writes list declared beside it, as a readonly string array of function names. */
+const PRODUCER_WRITES = /export\s+const\s+([A-Za-z_$][\w$]*)_TODO_WRITES\b[^=]*?=\s*\[([\s\S]*?)\]/;
+
+/** One quoted function name inside such a list. */
+const LISTED_NAME = /['"]([A-Za-z_$][\w$]*)['"]/g;
+
+/** A named import, whose braces may span lines: `import { a, b as c } from '...'`. */
+const NAMED_IMPORT = /import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g;
+
+/**
+ * True for a file carrying the directive that makes it a server-action module,
+ * top-level or on an inner function.
+ *
+ * A per-line `trimStart()` rather than `^\s*['"]use server['"]` under the `m` flag:
+ * `\s` matches a newline, so an anchored `\s*` rescans ahead from every line start
+ * and a file of blank or padded lines costs something like the square of its length.
+ * One line at a time keeps every scan inside its own line, and `trimStart` strips
+ * exactly the characters `\s` matches, so the set of lines this accepts is unchanged.
+ */
+function isServerAction(code) {
+  return linesOf(code).some((line) => {
+    const directive = line.trimStart();
+    return directive.startsWith("'use server'") || directive.startsWith('"use server"');
+  });
+}
+
+/** The drain call every enqueueing write owes. */
+const DRAIN_CALL = /\bkickPendingTodos\s*\(/;
+
+/** A block comment: quoted code in a docblock is prose, not an import. */
+const BLOCK_COMMENT = /\/\*[\s\S]*?\*\//g;
+
+/** The same text with its block comments blanked, so every later line number still holds. */
+function codeOf(text) {
+  return text.replace(BLOCK_COMMENT, (comment) => comment.replace(/[^\n]/g, ''));
+}
+
+/** A file's path with its extension dropped, so a module specifier can be compared with it. */
+function moduleKey(path) {
+  return path.replace(/\.(tsx?|jsx?)$/, '');
+}
+
+/**
+ * The repo-relative module a specifier names, or null for one a static read cannot
+ * follow (a package, `next/cache`, an alias other than this app's `@/`).
+ */
+function specifierTarget(fromFile, specifier) {
+  if (specifier.startsWith('@/')) return moduleKey(join('apps', 'app', specifier.slice(2)));
+  if (specifier.startsWith('.')) return moduleKey(normalize(join(dirname(fromFile), specifier)));
+  return null;
+}
+
+/** The 1-based line one match starts on. */
+function lineAt(text, index) {
+  return text.slice(0, index).split('\n').length;
+}
+
+/** Every `apps/app` module that exports a todo producer descriptor. */
+function producerModules(worktree) {
+  return sourceFiles(join(worktree, 'apps', 'app')).flatMap((file) => {
+    const text = readFileSync(file, 'utf8');
+    const descriptor = PRODUCER_DESCRIPTOR.exec(text);
+    if (descriptor === null) return [];
+    return [{ file: relative(worktree, file), text, prefix: descriptor[1] }];
+  });
+}
+
+/** Rule 9's message for a producer module that declares no writes list. */
+function missingWritesListMessage(file, prefix) {
+  return `${file} exports ${prefix}_TODO_PRODUCER but declares no ${prefix}_TODO_WRITES beside it; rule 9 cannot tell which of its writes owe a drain`;
+}
+
+/** Rule 9's message for an awaited producer write the file never drains. */
+function undrainedWriteMessage(write) {
+  return `awaits ${write}() but never calls kickPendingTodos(); the intent that write enqueues would sit pending until an unrelated action drained it`;
+}
+
+/** The functions each producer module declares can enqueue, keyed by module path. */
+function declaredProducerWrites(worktree) {
+  const writes = new Map();
+  const findings = [];
+
+  for (const { file, text, prefix } of producerModules(worktree)) {
+    const declared = PRODUCER_WRITES.exec(codeOf(text));
+    if (declared === null || declared[1] !== prefix) {
+      const message = missingWritesListMessage(file, prefix);
+      findings.push(finding(file, lineOf(text, '_TODO_PRODUCER'), 9, message));
+      continue;
+    }
+    const names = [...declared[2].matchAll(LISTED_NAME)].map((entry) => entry[1]);
+    writes.set(moduleKey(file), new Set(names));
+  }
+
+  return { writes, findings };
+}
+
+/** Every `apps/app` file that declares a server action, with its code text. */
+function serverActionFiles(worktree) {
+  return sourceFiles(join(worktree, 'apps', 'app')).flatMap((file) => {
+    const code = codeOf(readFileSync(file, 'utf8'));
+    return isServerAction(code) ? [{ file: relative(worktree, file), code }] : [];
+  });
+}
+
+/** One file's imports, as the name it imports, the local name it uses, and its specifier. */
+function namedImportsOf(code) {
+  return [...code.matchAll(NAMED_IMPORT)].flatMap((statement) =>
+    statement[1]
+      .split(',')
+      .map((clause) => clause.trim())
+      .filter(Boolean)
+      .map((clause) => {
+        // A literal separator, not `/\s+as\s+/`: the clause is trimmed, and a
+        // quantified whitespace class is what made that pattern backtrack.
+        const [imported, alias] = clause.split(' as ');
+        return {
+          imported: imported.trim(),
+          local: (alias ?? imported).trim(),
+          specifier: statement[2],
+        };
+      }),
+  );
+}
+
+/** The producer writes one server-action file awaits without draining the queue anywhere in it. */
+function uncoveredProducerWrites({ file, code }, writes) {
+  if (DRAIN_CALL.test(code)) return [];
+
+  return namedImportsOf(code).flatMap(({ imported, local, specifier }) => {
+    const declared = writes.get(specifierTarget(file, specifier));
+    if (declared === undefined || !declared.has(imported)) return [];
+
+    // `String.raw` so the pattern reads as the regex it is; `local` is a binding name
+    // taken from an import clause, so no character of it is pattern syntax.
+    const awaited = new RegExp(String.raw`await\s+${local}\s*\(`).exec(code);
+    if (awaited === null) return [];
+    return [finding(file, lineAt(code, awaited.index), 9, undrainedWriteMessage(imported))];
+  });
+}
+
+/**
+ * RULE 9 — every BFF write that enqueues an intent drains it.
+ *
+ * The failure it prevents: meditation's goal save wrote the settings row, and
+ * meditation-service enqueued a `todos.rename` inside that same write — but the action
+ * never called `kickPendingTodos()`, so the intent sat pending until some unrelated write
+ * happened to drain the queue. The owner's open task kept its old `Sit N min` title, the
+ * screen disagreed with the goal the user had just saved, and every test was green because
+ * none of them asked who delivers.
+ *
+ * Delivery cannot happen at the producer: `origin_grant` in todo-service is keyed
+ * `(ownerSub, clientId)`, the grant belongs to the BFF's client id, and `clientCredentials`
+ * is disabled in the IdP — so no service holds a credential that could send the intent. The
+ * action that performed the write owns the drain, and this rule is what keeps that pairing
+ * from being remembered by hand.
+ *
+ * The registry is the code itself: a module that exports a producer descriptor declares
+ * the functions that can enqueue beside it as a list of string literals, and a producer
+ * module without that list is a finding. Every `apps/app` file that declares a
+ * server action is then read for an awaited call of one of those names; a file that awaits
+ * one without calling `kickPendingTodos()` anywhere is reported. Adding a producer, or a
+ * write to one, extends the rule — nothing drifts past a hand-maintained table.
+ *
+ * What it deliberately cannot see, because it is a static read of imports and call sites: a
+ * write reached through an alias of the module, a re-export or a wrapper (`await save(row)`,
+ * where `save` is the api function), a write awaited through a combinator (`await
+ * Promise.all(items.map(() => createMealEntry(item)))`) or a dynamic import. It also judges
+ * the file, not the call: a file that kicks for one write and forgets another still passes,
+ * because pairing a kick with the write it follows needs control flow. That pairing is a
+ * test's job — `apps/app/test/routes-meditation-settings.test.tsx` proves the goal save's
+ * kick lands after the write, and only on success.
+ *
+ * Topology-scoped like rules 3, 4, 6 and 8, not diff-scoped: the sources on disk are the
+ * subject, so a forgotten kick is reported whichever branch dropped it.
+ */
+export function checkProducerWritesDrain(worktree) {
+  const { writes, findings } = declaredProducerWrites(worktree);
+
+  return [
+    ...findings,
+    ...serverActionFiles(worktree).flatMap((action) => uncoveredProducerWrites(action, writes)),
+  ];
+}
+
+/** Every finding across the seven rules, in rule order. */
 export function runChecks({ worktree, base }) {
   return [
     ...checkDatabasePerService(worktree),
@@ -797,6 +1061,8 @@ export function runChecks({ worktree, base }) {
     ...checkCrossServiceAccess(worktree, base),
     ...checkEnvForwarding(worktree),
     ...checkNoSelfHostedRunners(worktree),
+    ...checkDevDatabaseIsScratch(worktree),
+    ...checkProducerWritesDrain(worktree),
   ];
 }
 
