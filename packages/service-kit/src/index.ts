@@ -31,6 +31,25 @@ export {
   createServiceApplication,
   type ServiceApplicationOptions,
 } from './logging/create-service-application.js';
+export {
+  securityHeaders,
+  type SecurityHeadersMiddleware,
+  type SecurityHeadersOptions,
+  type SecurityHeadersRequest,
+  type SecurityHeadersResponse,
+} from './headers/security-headers.js';
+export { RateLimitGuard, TOO_MANY_REQUESTS_MESSAGE } from './ratelimit/rate-limit.guard.js';
+export {
+  chooseCounter,
+  type RateLimitCounter,
+} from './ratelimit/rate-limit-counter.js';
+export {
+  callerIdOf,
+  rateLimitKey,
+  sanitizeCallerId,
+  type RateLimitRequest,
+} from './ratelimit/rate-limit-key.js';
+export type { RateLimitClient, RateLimitOptions } from './ratelimit/rate-limit-options.js';
 export { GrantsModule } from './grants/grants.module.js';
 export { GrantsService, type ReadGrant } from './grants/grants.service.js';
 export {
