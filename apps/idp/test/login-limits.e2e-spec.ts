@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import type { ExecutionContext, INestApplication } from '@nestjs/common';
 import { GUARDS_METADATA } from '@nestjs/common/constants';
 import { TOO_MANY_REQUESTS_MESSAGE, RateLimitGuard } from '@life/service-kit';
@@ -7,7 +8,17 @@ import request from 'supertest';
 import { INTERACTION_BUDGET, LOGIN_BUDGET, TOKEN_BUDGET } from '../src/limits/request-budgets.js';
 import { InteractionController } from '../src/login/interaction.controller.js';
 import { LoginController } from '../src/login/login.controller.js';
-import { FAILURES_BEFORE_LOCKOUT } from '../src/login/password-gate.js';
+import {
+  ACCOUNT_WINDOW_MS,
+  ATTEMPTS_PER_ACCOUNT_WINDOW,
+} from '../src/login/account-attempt-budget.js';
+import {
+  FAILURES_BEFORE_LOCKOUT,
+  LOCKED_OUT_MESSAGE,
+  PasswordGate,
+  type PasswordVerdict,
+} from '../src/login/password-gate.js';
+import { OidcService } from '../src/oidc/oidc.service.js';
 import { UsersService } from '../src/users/users.service.js';
 
 const TEST_DB = join(import.meta.dirname, 'test-idp-limits.db');
@@ -31,6 +42,9 @@ describe('IdP credential and token budgets (e2e)', () => {
     const users = app.get(UsersService);
     await users.createUser('alice', PASSWORD);
     await users.createUser('bob', PASSWORD);
+    await users.createUser('carol', PASSWORD);
+    await users.createUser('dana', PASSWORD);
+    await users.createUser('erin', PASSWORD);
   });
 
   afterAll(async () => {
@@ -57,6 +71,58 @@ describe('IdP credential and token budgets (e2e)', () => {
 
   it('leaves another account at the same address free to sign in', async () => {
     await login('bob', PASSWORD).expect(200);
+  });
+
+  it('lets the owner back in after one wrong password', async () => {
+    const attempt = await app
+      .get(PasswordGate)
+      .attempt('dana', 'not-the-password', '198.51.100.61');
+    expect(attempt).toEqual({ kind: 'rejected' });
+
+    await login('dana', PASSWORD).expect(200);
+  });
+
+  it('refuses a brand-new address once the account window is spent', async () => {
+    const passwords = app.get(PasswordGate);
+    await spendAccountWindow(passwords, 'carol');
+
+    // Each address above was new to the pair ledger, so a rotation-only bound
+    // would hand this one three more guesses. It hands out none: the account is
+    // what is closed, and the hash is never spent.
+    const verifyPassword = jest.spyOn(app.get(UsersService), 'verifyPassword');
+    const refused = await passwords.attempt('carol', 'not-the-password', '198.51.100.99');
+    expect(verifyPassword).not.toHaveBeenCalled();
+    verifyPassword.mockRestore();
+
+    expect(retryAfterOf(refused)).toBeGreaterThan(0);
+    expect(retryAfterOf(refused)).toBeLessThanOrEqual(ACCOUNT_WINDOW_MS / 1000);
+
+    // Knocking again on another untouched address cannot buy a longer wait, so
+    // the denial an attacker can inflict stays one window wide.
+    const knockingAgain = await passwords.attempt('carol', 'not-the-password', '198.51.100.98');
+    expect(retryAfterOf(knockingAgain)).toBeLessThanOrEqual(retryAfterOf(refused));
+  });
+
+  it('holds the interaction form to the same account budget', async () => {
+    const passwords = app.get(PasswordGate);
+    await spendAccountWindow(passwords, 'erin');
+
+    // The socket address has never failed for this account, so only the account
+    // window can refuse the submission — and it refuses before the provider is
+    // asked anything or a hash is spent.
+    const provider = jest.spyOn(app.get(OidcService), 'provider').mockReturnValue({
+      interactionDetails: async () => ({ prompt: { name: 'login' } }),
+    } as unknown as ReturnType<OidcService['provider']>);
+
+    const refused = await request(server())
+      .post('/interaction/anything')
+      .type('form')
+      .send({ username: 'erin', password: PASSWORD });
+    provider.mockRestore();
+
+    expect(refused.status).toBe(429);
+    expect(refused.text).toBe(LOCKED_OUT_MESSAGE);
+    expect(refused.headers['retry-after']).toBeDefined();
   });
 
   it('mounts a credential budget on the login form and the interaction form', async () => {
@@ -91,6 +157,39 @@ describe('IdP credential and token budgets (e2e)', () => {
 function guardsOn(handler: unknown): RateLimitGuard[] {
   const guards = Reflect.getMetadata(GUARDS_METADATA, handler as object) as unknown;
   return (guards ?? []) as RateLimitGuard[];
+}
+
+/**
+ * Spends one account's whole window the way an attacker holding an address pool
+ * would: a fresh address every time, each giving up exactly the free failures
+ * the pair ledger allows, and the account counting every one of them.
+ */
+async function spendAccountWindow(passwords: PasswordGate, username: string): Promise<void> {
+  const wrongPassword = 'not-the-password';
+  let addressesUsed = 0;
+  let failuresSpent = 0;
+
+  while (failuresSpent < ATTEMPTS_PER_ACCOUNT_WINDOW) {
+    const address = `198.51.100.${31 + addressesUsed}`;
+    const thisAddressAllowance = Math.min(
+      FAILURES_BEFORE_LOCKOUT,
+      ATTEMPTS_PER_ACCOUNT_WINDOW - failuresSpent,
+    );
+    for (let attempt = 0; attempt < thisAddressAllowance; attempt += 1) {
+      const verdict = await passwords.attempt(username, wrongPassword, address);
+      expect(verdict).toEqual({ kind: 'rejected' });
+    }
+    addressesUsed += 1;
+    failuresSpent += thisAddressAllowance;
+  }
+}
+
+/** The wait a verdict names, failing loudly when the verdict was not a refusal. */
+function retryAfterOf(verdict: PasswordVerdict): number {
+  if (verdict.kind !== 'locked-out') {
+    throw new Error(`expected a lockout, got ${verdict.kind}`);
+  }
+  return verdict.retryAfterSeconds;
 }
 
 /**

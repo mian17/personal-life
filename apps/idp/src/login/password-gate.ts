@@ -3,6 +3,7 @@ import { sanitizeCallerId } from '@life/service-kit';
 import type { Response } from 'express';
 import type { User } from '../users/user.entity.js';
 import { UsersService } from '../users/users.service.js';
+import { AccountAttemptBudget } from './account-attempt-budget.js';
 import { verifyCredentials } from './credentials.js';
 
 /** Failed submissions one username at one address gets before the door closes. */
@@ -33,7 +34,8 @@ interface Attempts {
 /**
  * The failed-password ledger. One record per username-at-address pair, so a
  * shared network address cannot lock a stranger out of their own account and a
- * leaked username cannot be locked out by an attacker sitting elsewhere.
+ * leaked username cannot be locked out by an attacker sitting elsewhere. The
+ * address-independent bound beside it is `account-attempt-budget.ts`.
  *
  * The ledger lives in this process, which is honest for this deployment: the
  * IdP runs as one instance against one SQLite file, exactly like its sessions.
@@ -94,12 +96,15 @@ export function lockoutScope(username: string, clientIp: string | undefined): st
 export const LOCKED_OUT_MESSAGE = 'Too many failed sign-in attempts. Try again later.';
 
 /**
- * The credential door both login forms walk through: check the ledger, then
- * spend a hash. A locked pair never reaches `verifyCredentials`, so argon2 costs
- * the service nothing while an attacker keeps knocking.
+ * The credential door both login forms walk through: check both ledgers, then
+ * spend a hash. A locked pair or a locked account never reaches
+ * `verifyCredentials`, so argon2 costs the service nothing while an attacker
+ * keeps knocking.
  */
 @Injectable()
 export class PasswordGate {
+  private readonly accounts = new AccountAttemptBudget();
+
   constructor(
     private readonly users: UsersService,
     private readonly lockout: PasswordLockout,
@@ -110,20 +115,29 @@ export class PasswordGate {
     password: string,
     clientIp: string | undefined,
   ): Promise<PasswordVerdict> {
-    const scope = lockoutScope(username, clientIp);
-    const blockedMs = this.lockout.remainingBlockMs(scope);
-    if (blockedMs > 0) {
-      return { kind: 'locked-out', retryAfterSeconds: Math.ceil(blockedMs / 1000) };
+    const pair = lockoutScope(username, clientIp);
+    const waitSeconds = this.secondsUntilAdmitted(pair, username);
+    if (waitSeconds > 0) {
+      return { kind: 'locked-out', retryAfterSeconds: waitSeconds };
     }
 
     const user = await verifyCredentials(this.users, username, password);
     if (!user) {
-      this.lockout.noteFailure(scope);
+      this.lockout.noteFailure(pair);
+      this.accounts.noteFailure(username);
       return { kind: 'rejected' };
     }
 
-    this.lockout.forget(scope);
+    this.lockout.forget(pair);
+    this.accounts.forget(username);
     return { kind: 'admitted', user };
+  }
+
+  /** The longer of the two waits a submission owes: its pair's and its account's. */
+  private secondsUntilAdmitted(pair: string, username: string): number {
+    const pairWaitMs = this.lockout.remainingBlockMs(pair);
+    const accountWaitMs = this.accounts.remainingWindowMs(username);
+    return Math.ceil(Math.max(pairWaitMs, accountWaitMs) / 1000);
   }
 }
 
