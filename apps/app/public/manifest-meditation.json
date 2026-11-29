@@ -1,0 +1,18 @@
+{
+  "id": "/meditation",
+  "name": "Personal Life — Meditation",
+  "short_name": "Meditation",
+  "start_url": "/meditation",
+  "scope": "/meditation",
+  "display": "standalone",
+  "background_color": "#16171a",
+  "theme_color": "#16171a",
+  "icons": [
+    {
+      "src": "/icon-meditation.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -28,13 +28,49 @@ export interface Tokens {
 }
 
 let cached: { config: client.Configuration; env: AuthEnv } | undefined;
-let cachedIssuer: string | undefined;
+let cachedIssuer: { issuer: string; internalIssuer: string | undefined } | undefined;
 
-/** Discovers the IdP and builds the client configuration (cached per issuer). */
+/**
+ * Routes the app's own IdP calls over the compose network while the issuer string
+ * the browser saw stays the public URL. Anything not addressed to the public
+ * issuer (a JWKS on another host, say) passes through untouched.
+ */
+function internalRouteFetch(publicIssuer: URL, internalIssuer: URL): typeof fetch {
+  return (input, init) => {
+    const requested = new URL(input instanceof Request ? input.url : String(input));
+    if (requested.origin !== publicIssuer.origin) return fetch(input, init);
+
+    const rewritten = new URL(requested.href);
+    rewritten.protocol = internalIssuer.protocol;
+    rewritten.hostname = internalIssuer.hostname;
+    rewritten.port = internalIssuer.port;
+
+    const headers = new Headers(init?.headers);
+    headers.set('host', publicIssuer.host);
+    headers.set('x-forwarded-proto', publicIssuer.protocol.replace(':', ''));
+    headers.set('x-forwarded-host', publicIssuer.host);
+
+    return fetch(rewritten, { ...init, headers, redirect: 'manual' });
+  };
+}
+
+/** Discovers the IdP and builds the client configuration (cached per issuer pair). */
 export async function getConfiguration(env: AuthEnv = getAuthEnv()): Promise<client.Configuration> {
-  if (cached && cachedIssuer === env.issuer) return cached.config;
+  const sameIssuerRoute =
+    cachedIssuer?.issuer === env.issuer && cachedIssuer.internalIssuer === env.internalIssuer;
+  if (cached && sameIssuerRoute) return cached.config;
+
+  const publicIssuer = new URL(env.issuer);
+  const routeFetch = env.internalIssuer
+    ? internalRouteFetch(publicIssuer, new URL(env.internalIssuer))
+    : undefined;
 
   const options: client.DiscoveryRequestOptions = {};
+  if (routeFetch) {
+    // The library's options bag is `RequestInit` minus the body union it
+    // normalizes; the runtime contract is the same `fetch`.
+    options[client.customFetch] = routeFetch as client.CustomFetch;
+  }
   if (issuerAllowsInsecure(env.issuer)) {
     // Local dev IdP is plain http; the library is HTTPS-only by default. The
     // escape hatch is deprecated to discourage production use only — every
@@ -44,15 +80,24 @@ export async function getConfiguration(env: AuthEnv = getAuthEnv()): Promise<cli
   }
 
   const config = await client.discovery(
-    new URL(env.issuer),
+    publicIssuer,
     env.clientId,
     { client_secret: env.clientSecret },
     client.ClientSecretBasic(env.clientSecret),
     options,
   );
 
+  if (routeFetch) {
+    // `config[customFetch]` is the documented extension point for every request
+    // the configuration makes later — discovery alone is not enough, because the
+    // metadata now held advertises the public `token_endpoint`, so the code
+    // grant and refresh would still dial the browser-facing URL.
+    // @ts-expect-error documented extension point, indexed by a unique symbol
+    config[client.customFetch] = routeFetch;
+  }
+
   cached = { config, env };
-  cachedIssuer = env.issuer;
+  cachedIssuer = { issuer: env.issuer, internalIssuer: env.internalIssuer };
   return config;
 }
 

@@ -1,5 +1,6 @@
 import {
   getAuthEnv,
+  getIdpInternalIssuer,
   getIdpIssuer,
   trustsForwardedHeaders,
   validateAuthEnv,
@@ -9,6 +10,7 @@ import {
 const baseEnv = { NODE_ENV: 'development' };
 const valid: AuthEnv = {
   issuer: 'https://host.example.ts.net:8443',
+  internalIssuer: undefined,
   clientId: 'app',
   clientSecret: 's',
   redirectUri: 'https://host.example.ts.net/auth/callback',
@@ -121,6 +123,35 @@ describe('getIdpIssuer', () => {
     expect(getIdpIssuer({})).toBe('http://127.0.0.1:3003');
     expect(getIdpIssuer({ IDP_ISSUER: 'https://host.example.ts.net:8443' })).toBe(
       'https://host.example.ts.net:8443',
+    );
+  });
+});
+
+describe('getIdpInternalIssuer', () => {
+  it('is undefined when the variable is absent', () => {
+    expect(getIdpInternalIssuer({})).toBeUndefined();
+  });
+
+  it('treats a blank value as unset', () => {
+    expect(getIdpInternalIssuer({ IDP_INTERNAL_ISSUER: '   ' })).toBeUndefined();
+  });
+
+  it('returns the parsed value when present', () => {
+    expect(getIdpInternalIssuer({ IDP_INTERNAL_ISSUER: 'http://idp:3003' })).toBe(
+      'http://idp:3003',
+    );
+  });
+
+  it('rejects an unparsable value at config time, naming the variable', () => {
+    expect(() => getAuthEnv({ ...baseEnv, IDP_INTERNAL_ISSUER: 'not-a-url' })).toThrow(
+      /IDP_INTERNAL_ISSUER must be an absolute URL/,
+    );
+  });
+
+  it('reaches the auth env only when set', () => {
+    expect(getAuthEnv(baseEnv).internalIssuer).toBeUndefined();
+    expect(getAuthEnv({ ...baseEnv, IDP_INTERNAL_ISSUER: 'http://idp:3003' }).internalIssuer).toBe(
+      'http://idp:3003',
     );
   });
 });

@@ -5,6 +5,9 @@
  *
  * Dev notes:
  * - `IDP_ISSUER` defaults to the local IdP (http://127.0.0.1:3003).
+ * - `IDP_INTERNAL_ISSUER` is unset by default: discovery and token calls then go
+ *   to `IDP_ISSUER` itself. In a compose deployment the two differ — the issuer
+ *   stays the browser-facing URL while the transport dials the IdP container.
  * - `OIDC_APP_REDIRECT_URI` must be byte-identical to the browser URL *and* to an
  *   entry in the IdP's `OIDC_APP_REDIRECT_URIS`. Dev runs on port 3000, so set
  *   it to http://127.0.0.1:3000/auth/callback locally.
@@ -16,6 +19,8 @@ import { canonicalizeLoopbackUrl } from './origin';
 
 export interface AuthEnv {
   issuer: string;
+  /** Container-network address of the IdP; `undefined` means "same as `issuer`". */
+  internalIssuer: string | undefined;
   clientId: string;
   clientSecret: string;
   redirectUri: string;
@@ -34,6 +39,15 @@ export const CALLBACK_PATH = '/auth/callback';
 
 export function getIdpIssuer(env: AuthEnvSource = process.env): string {
   return env.IDP_ISSUER ?? 'http://127.0.0.1:3003';
+}
+
+/**
+ * The address the app's own server-side OIDC calls dial, while `IDP_ISSUER` stays
+ * the browser-facing string. Blank counts as unset so an empty compose default
+ * reproduces the single-issuer setup.
+ */
+export function getIdpInternalIssuer(env: AuthEnvSource = process.env): string | undefined {
+  return env.IDP_INTERNAL_ISSUER?.trim() || undefined;
 }
 
 /**
@@ -84,6 +98,9 @@ export function validateAuthEnv(auth: AuthEnv, env: AuthEnvSource = process.env)
   const isProduction = env.NODE_ENV === 'production';
 
   requireAbsoluteUrl('IDP_ISSUER', auth.issuer);
+  if (auth.internalIssuer !== undefined) {
+    requireAbsoluteUrl('IDP_INTERNAL_ISSUER', auth.internalIssuer);
+  }
   const redirect = requireAbsoluteUrl('OIDC_APP_REDIRECT_URI', auth.redirectUri);
 
   if (!redirect.pathname.endsWith(CALLBACK_PATH)) {
@@ -111,6 +128,7 @@ export function getAuthEnv(env: AuthEnvSource = process.env): AuthEnv {
 
   const auth: AuthEnv = {
     issuer: getIdpIssuer(env),
+    internalIssuer: getIdpInternalIssuer(env),
     clientId: env.OIDC_APP_CLIENT_ID ?? 'app',
     clientSecret: clientSecret || DEV_APP_CLIENT_SECRET,
     redirectUri: canonicalizeRedirect(
