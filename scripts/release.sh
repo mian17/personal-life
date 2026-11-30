@@ -445,6 +445,31 @@ create_release() {
   fi
 }
 
+# The commit tag `v<version>` names. `^{commit}` peels an annotated tag's object to
+# the commit it carries, so a tag and HEAD compare commit to commit rather than a
+# tag object to a commit.
+tag_commit_of() {
+  local version="$1"
+  git rev-parse --verify "refs/tags/v$version^{commit}"
+}
+
+# The commit tag `v<version>` names on origin. `ls-remote` reports an annotated tag
+# twice: its object under the tag ref, and the commit it peels to under `<ref>^{}`.
+# The peeled ref has to be named to appear at all, and only it is a commit, so it is
+# read first; a lightweight tag has no peeled ref and its own line is the commit.
+remote_tag_commit_of() {
+  local version="$1" peeled bare
+  peeled=$(git ls-remote --tags origin \
+    "refs/tags/v$version^{}" "refs/tags/$version^{}" | awk '{print $1}')
+  if [[ -n "$peeled" ]]; then
+    printf '%s\n' "$peeled"
+    return
+  fi
+  bare=$(git ls-remote --tags origin \
+    "refs/tags/v$version" "refs/tags/$version" | awk '{print $1}')
+  printf '%s\n' "$bare"
+}
+
 # The tag, the remote tag and the release record are three separate facts and each
 # is checked against its own source — a local tag is not a published release. The
 # tag must also be reachable from `dev`: that is what a release means here, and a
@@ -453,7 +478,7 @@ create_release() {
 verify_release() {
   step "verify all three"
   local tag_sha head_sha remote_sha release_json url
-  tag_sha=$(git rev-list -n1 "v$V")
+  tag_sha=$(tag_commit_of "$V")
   head_sha=$(git rev-parse HEAD)
   [[ "$tag_sha" = "$head_sha" ]] || refuse "tag v$V points at $tag_sha but HEAD is $head_sha"
   printf 'tag    v%s -> %s (local HEAD)\n' "$V" "$tag_sha"
@@ -463,7 +488,7 @@ verify_release() {
     || refuse "tag v$V points at $head_sha, which origin/dev does not contain. A squash-merged release PR leaves the tag unreachable from dev"
   printf 'dev    contains %s (reachable from origin/dev)\n' "$head_sha"
 
-  remote_sha=$(git ls-remote --tags origin "refs/tags/$V" "refs/tags/v$V" | awk '!/\^\{\}/ {print $1}')
+  remote_sha=$(remote_tag_commit_of "$V")
   [[ "$remote_sha" = "$head_sha" ]] || refuse "tag v$V is not on origin at $head_sha (got '${remote_sha:-nothing}')"
   printf 'remote origin has v%s -> %s\n' "$V" "$remote_sha"
 
