@@ -153,6 +153,17 @@ describe('Stepper', () => {
     expect(classes).toContain('disabled:opacity-50');
   });
 
+  it('refuses text selection on the discs, so a held press raises no loupe over the glyph', () => {
+    renderDuration();
+
+    for (const disc of [decrease(), increase()]) {
+      const classes = classesOf(disc);
+      expect(classes).toContain('select-none');
+      expect(classes).toContain('touch-none');
+      expect(classes).toContain('[-webkit-touch-callout:none]');
+    }
+  });
+
   describe('holding a ± button', () => {
     beforeEach(() => {
       jest.useFakeTimers();
@@ -230,6 +241,28 @@ describe('Stepper', () => {
 
       advance(REPEAT_DELAY_MS + REPEAT_INTERVAL_MS * 5);
       expect(onIncrease).toHaveBeenCalledTimes(1);
+    });
+
+    it('cancels the context menu a long press raises, so the platform gesture never starts', () => {
+      renderDuration();
+
+      const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+      increase().dispatchEvent(event);
+
+      expect(event.defaultPrevented).toBe(true);
+    });
+
+    it('ends a repeat that is already running when the long press raises its context menu', () => {
+      const { onIncrease } = renderDuration();
+
+      fireEvent.pointerDown(increase(), { button: 0 });
+      advance(REPEAT_DELAY_MS + REPEAT_INTERVAL_MS);
+      const atContextMenu = onIncrease.mock.calls.length;
+
+      fireEvent.contextMenu(increase());
+      advance(REPEAT_INTERVAL_MS * 10);
+
+      expect(onIncrease).toHaveBeenCalledTimes(atContextMenu);
     });
 
     it('clears its timers on unmount, so a hold cannot step into a dead component', () => {

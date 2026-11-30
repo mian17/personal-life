@@ -44,6 +44,7 @@ interface PressHandlers {
   onPointerLeave: () => void;
   onBlur: () => void;
   onClick: (event: MouseEvent<HTMLButtonElement>) => void;
+  onContextMenu: (event: MouseEvent<HTMLButtonElement>) => void;
 }
 
 /**
@@ -104,6 +105,13 @@ function useRepeatingPress(onStep: () => void, disabled: boolean): PressHandlers
       if (event.detail > 0) return;
       step();
     },
+    // A held press reaches the platform's long-press gesture before any timer of ours finishes, and
+    // that gesture is what raises the callout and the selection. Cancelling it is also the end of
+    // the press, so the repeat stops here rather than a tick later.
+    onContextMenu: (event) => {
+      event.preventDefault();
+      stop();
+    },
   };
 }
 
@@ -123,12 +131,18 @@ const toneStyles: Record<StepperTone, string> = {
  * The ± disc: the `--tap` square the icon controls already draw, filled to read as a disc rather
  * than a square. The press is a colour change and never a transform — `base.css` zeroes
  * durations under `prefers-reduced-motion`, so a scale would snap frame to frame.
+ *
+ * The disc owns the hold gesture, so it also refuses the selection that gesture invites: its only
+ * child is a bare glyph, and a held press would otherwise raise the platform's text loupe over the
+ * number the hold is meant to move. `touch-none` keeps the gesture on the disc (a drag that starts
+ * on it must not become a scroll), while the callout property stops the long-press bubble. The rule
+ * is on the element, never global — text elsewhere stays selectable.
  */
 const discStyles = cx(
   'inline-flex size-[var(--tap)] flex-none items-center justify-center',
   'rounded-[var(--r-pill)] bg-surface-sunken text-ink',
   'text-[length:var(--fs-sheet-title)] leading-[var(--lh-control)]',
-  'cursor-pointer outline-none motion-safe:transition-colors active:bg-press',
+  'cursor-pointer select-none touch-none [-webkit-touch-callout:none] outline-none motion-safe:transition-colors active:bg-press',
   'focus-visible:outline-solid focus-visible:outline-[length:var(--focus-ring)] focus-visible:outline-offset-[var(--focus-ring)] focus-visible:outline-focus',
   'disabled:cursor-not-allowed disabled:opacity-50',
 );
