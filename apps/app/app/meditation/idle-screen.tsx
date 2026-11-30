@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { Button, Section, Stack, Stepper, ValueRow } from '@life/ui';
+import { primeSittingAudio } from '@/lib/meditation-bells';
 import { minuteUnit, MEDITATION_MINUTE_STEP, type BellChoice } from '@/lib/meditation-clock';
 import { storeLength } from '@/lib/meditation-length';
 import { IntervalBellsSheet, type SaveBells } from './interval-bells-sheet';
@@ -52,8 +53,12 @@ export function IdleScreen({
   const [minutes, setMinutes] = useState(() => clampMinutes(rememberedMinutes ?? plannedMinutes));
   const [bellsSheetOpen, setBellsSheetOpen] = useState(false);
 
-  /** The sitting starts on the length on screen; every step already wrote it down. */
+  /**
+   * The sitting starts on the length on screen; every step already wrote it down. Audio is primed
+   * first, inside this same tap: a context opened at the strike later is refused by the browser.
+   */
   function startSitting(): void {
+    primeSittingAudio();
     onStart(minutes);
   }
 

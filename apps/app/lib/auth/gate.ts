@@ -21,8 +21,14 @@
 
 export type GateDecision = 'next' | 'forbidden' | 'redirect-login';
 
-/** Paths that must be reachable without a session (they start or finish login). */
-const PUBLIC_PREFIXES = ['/auth/'];
+/**
+ * Directory prefixes that must be reachable without a session: `/auth/` starts or
+ * finishes login, and `/sounds/` is a folder of meditation recordings that a
+ * sitting fetches through a plain `<audio>` element, which carries no session.
+ * A prefix, not a path per file, is what keeps a new recording from needing a
+ * second gate edit.
+ */
+const PUBLIC_PREFIXES = ['/auth/', '/sounds/'];
 /** Public static assets not worth gating (the app HTML only renders when authed). */
 const PUBLIC_EXACT = new Set([
   '/favicon.ico',
@@ -31,11 +37,13 @@ const PUBLIC_EXACT = new Set([
   '/manifest-feedback.json',
   '/manifest-meals.json',
   '/manifest-pomodoro.json',
+  '/manifest-meditation.json',
   '/icon-notes.png',
   '/icon-todos.png',
   '/icon-feedback.png',
   '/icon-meals.png',
   '/icon-pomodoro.png',
+  '/icon-meditation.png',
   '/icon.svg',
 ]);
 export function isPublicPath(pathname: string): boolean {

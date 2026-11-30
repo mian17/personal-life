@@ -14,13 +14,17 @@ export type ReadGrant = { originService: string; scope: GrantScope | null };
 /**
  * The grant layer: two read paths and one self-service write path to `origin_grant`.
  *
- * A handler asks this service which origin one user's producer app may write —
- * or, for the read direction, which origin and scope it may read — and never reads
- * `originService` from the request. A lookup is keyed on `(ownerSub, clientId,
- * direction)` because a grant is one user allowing one producer app one capability:
- * the same client granted by user A says nothing about user B, and the same pair
- * holding a write grant says nothing about what it may read. A lookup that finds no
- * row is not granted anything and the caller turns that miss into a 403.
+ * A handler asks this service whether one user's producer app may write a **named**
+ * origin — or, for the read direction, which origin and scope it may read. A lookup
+ * is keyed on `(ownerSub, clientId, direction, originService)` because a grant is one
+ * user allowing one producer app one capability: the same client granted by user A
+ * says nothing about user B, the same pair holding a write grant says nothing about
+ * what it may read, and a pair granted meals may not write meditation. A lookup that
+ * finds no row is not granted anything and the caller turns that miss into a 403.
+ *
+ * The origin a write names is checked here, against the table — that is what makes it
+ * safe for the request to name one at all. A request may NAME an origin; naming one
+ * the caller was not granted is a 403, never a silent switch to the one it was.
  *
  * The only other writer of this table is the operator CLI
  * (`apps/todo-service/scripts/grant-origin.ts`), which provisions a grant for
@@ -35,19 +39,25 @@ export class GrantsService {
   ) {}
 
   /**
-   * The origin `ownerSub` granted to `clientId` **for writing**, or `null` when
-   * that user holds no write grant for that producer app.
+   * Whether `ownerSub` granted `clientId` a **write** grant for exactly
+   * `originService`.
+   *
+   * The origin is a parameter, not an answer: one user may enable several producers,
+   * so the BFF's single `client_id` holds one write row per origin, and a caller must
+   * say which origin it is acting for. Answering "the" granted origin would silently
+   * pick one of them — the production failure this key change fixes (a meals tick
+   * resolved to meditation's origin and 404'd).
    *
    * The `direction: 'write'` filter is what keeps this method's meaning while the
-   * table gained a second capability: a client holding only a read grant must not
-   * be able to write, and the write path (`todos.service.ts`'s `grantedOrigin`)
-   * calls this one method and nothing else.
+   * table also serves reads: a client holding only a read grant must not be able to
+   * write, and the write path (`todos.service.ts`'s `assertWriteGrant`) calls this
+   * one method and nothing else.
    */
-  async findGrantedOrigin(ownerSub: string, clientId: string): Promise<string | null> {
+  async hasWriteGrant(ownerSub: string, clientId: string, originService: string): Promise<boolean> {
     const grant = await this.originGrants.findOne({
-      where: { ownerSub, clientId, direction: 'write' },
+      where: { ownerSub, clientId, direction: 'write', originService },
     });
-    return grant?.originService ?? null;
+    return grant !== null;
   }
 
   /**
@@ -69,13 +79,13 @@ export class GrantsService {
    * `scope` — storing the sentence they agreed to and its sha256 beside it.
    *
    * This is the **only** self-service write path; everything else is the operator
-   * CLI. It is an upsert on the full primary key `(ownerSub, clientId, direction)`
-   * because a grant is a current permission rather than an event log: re-enabling
-   * the same producer refreshes one row, never adds a second — while a read grant
-   * for that same pair is a **different** row, so turning focus on cannot destroy
-   * the meals write grant that shares its `client_id`. The consent columns are
-   * refreshed with it, so the sentence stored is always the one shown on the run
-   * that last turned it on.
+   * CLI. It is an upsert on the full primary key `(ownerSub, clientId, direction,
+   * originService)` because a grant is a current permission rather than an event log:
+   * re-enabling the same producer refreshes one row, never adds a second — while a
+   * **different** origin for that same pair is a different row, so enabling meals and
+   * meditation side by side gives the one `app` client two write grants and neither
+   * can destroy the other. The consent columns are refreshed with it, so the sentence
+   * stored is always the one shown on the run that last turned it on.
    *
    * `ownerSub`, `clientId` and the value returned here to the caller all come from
    * the caller's verified identity at every call site — a route passes its
@@ -102,10 +112,12 @@ export class GrantsService {
         disclosure,
         disclosureHash: disclosureHash(disclosure),
       },
-      ['ownerSub', 'clientId', 'direction'],
+      ['ownerSub', 'clientId', 'direction', 'originService'],
     );
     // Read back rather than echo the input: the caller returns what the table now
     // holds, so a driver that normalises `grantedAt` cannot make the answer lie.
-    return this.originGrants.findOneOrFail({ where: { ownerSub, clientId, direction } });
+    return this.originGrants.findOneOrFail({
+      where: { ownerSub, clientId, direction, originService },
+    });
   }
 }

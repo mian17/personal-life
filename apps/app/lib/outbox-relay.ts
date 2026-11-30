@@ -1,4 +1,5 @@
 import 'server-only';
+import { after } from 'next/server';
 import { ApiError } from './api-error';
 import { callService } from './client';
 import { MEAL_TODO_PRODUCER } from './meal-api';
@@ -9,9 +10,11 @@ import { completeTodoByOrigin, createTodoWithOrigin, type TodoOriginCreateBody }
  * The delivery leg of the producer → todo outbox, and the reason it lives in the BFF.
  *
  * An intent is not sendable by any service: `origin_grant` in todo-service is keyed
- * `(ownerSub, clientId)`, the grant is written for the client the user's own token names
- * (`app`, the BFF), and `clientCredentials` is disabled in the IdP. So the only caller
- * that can act on the grant is this one, holding the user's session. Each producer
+ * `(ownerSub, clientId, direction, originService)`, the grant is written for the client
+ * the user's own token names (`app`, the BFF), and `clientCredentials` is disabled in the
+ * IdP. So the only caller that can act on the grant is this one, holding the user's
+ * session — and it must name the origin it acts for, which is the producer's own service
+ * name (todo-service answers 403 for an origin the user never granted). Each producer
  * therefore exposes two routes over its own queue, and this module drains them:
  *
  * - `GET <area>/pending` — the rows it still owes, oldest first;
@@ -138,14 +141,39 @@ export async function deliverPendingTodos(): Promise<DrainResult> {
  * Fire-and-forget the drain from a page action that has already saved the user's write.
  *
  * The write that matters is done; delivery is best-effort, so the page does not wait on
- * it. `next/server`'s `after()` is not used anywhere in this repo, so this is a bare
- * unawaited call with a catch: a rejection must never surface as an unhandled one in
- * the request that logged the meal or recorded the sitting.
+ * it. But "not awaited" is not "safe to abandon": a bare unawaited call loses its
+ * request context the moment the action redirects, because `redirect()` throws Next's
+ * control-flow error, the action returns, and the in-flight fetches die with the
+ * request. That is how eleven `todos.complete` rows sat pending while every
+ * `todos.create` row — kicked from a request that stayed alive — was published.
+ *
+ * `next/server`'s `after()` keeps the drain alive past the response: it schedules the
+ * task to run once the response is sent, still inside the request's lifetime, so a
+ * redirect or a revalidate can no longer cut it short.
+ *
+ * `after()` throws outside a request scope — a unit test, a script, a module import —
+ * so that one case falls back to the plain unawaited call: a caller with no request to
+ * keep alive still drains, and no call site has to know which kind it is.
  */
 export function kickPendingTodos(): void {
-  void deliverPendingTodos().catch((error: unknown) => {
+  try {
+    after(drainPendingTodos);
+  } catch {
+    void drainPendingTodos();
+  }
+}
+
+/**
+ * One drain, with its rejection turned into a warn line. Nothing here throws into the
+ * caller: the meal was logged, the sitting was recorded, and a drain that fails inside
+ * `after()` is a log entry rather than an unhandled rejection.
+ */
+async function drainPendingTodos(): Promise<void> {
+  try {
+    await deliverPendingTodos();
+  } catch (error) {
     console.warn(`todo outbox relay: drain failed: ${reasonOf(error)}`);
-  });
+  }
 }
 
 /** One producer's queue, drained and reported: rows closed, and rows still owed. */
@@ -153,7 +181,7 @@ async function drainProducer(producer: TodoProducer): Promise<DrainResult> {
   const intents = await readPendingQueue(producer);
   if (intents.length === 0) return { delivered: 0, failed: 0 };
 
-  const outcomes = await attemptEach(intents);
+  const outcomes = await attemptEach(producer, intents);
   await reportOutcomes(producer, outcomes);
   return tally(outcomes);
 }
@@ -164,12 +192,15 @@ async function drainProducer(producer: TodoProducer): Promise<DrainResult> {
  * The rows are chained rather than fanned out: the next attempt starts only once the
  * previous one has answered, so two intents naming the same task can never race.
  */
-async function attemptEach(intents: PendingIntent[]): Promise<IntentOutcome[]> {
+async function attemptEach(
+  producer: TodoProducer,
+  intents: PendingIntent[],
+): Promise<IntentOutcome[]> {
   const outcomes: IntentOutcome[] = [];
   await intents.reduce<Promise<void>>(
     (previous, intent) =>
       previous.then(async () => {
-        outcomes.push(await attempt(intent));
+        outcomes.push(await attempt(producer, intent));
       }),
     Promise.resolve(),
   );
@@ -195,9 +226,9 @@ function tally(outcomes: IntentOutcome[]): DrainResult {
  * (terminal). Anything else leaves the row pending with its reason, so the next
  * drain retries it.
  */
-async function attempt(intent: PendingIntent): Promise<IntentOutcome> {
+async function attempt(producer: TodoProducer, intent: PendingIntent): Promise<IntentOutcome> {
   try {
-    await send(intent);
+    await send(producer, intent);
     return { id: intent.id, published: true };
   } catch (error) {
     if (error instanceof ApiError && error.status === 409) {
@@ -211,34 +242,40 @@ async function attempt(intent: PendingIntent): Promise<IntentOutcome> {
 }
 
 /**
- * Send one intent to todo-service. An unknown destination, or a payload that cannot
- * name what it means, is a skip with a logged reason rather than a guess: sending a
- * tick at the wrong task would log the wrong day.
+ * Send one intent to todo-service, naming the origin it acts for. An unknown
+ * destination, or a payload that cannot name what it means, is a skip with a logged
+ * reason rather than a guess: sending a tick at the wrong task would log the wrong day.
+ *
+ * The origin is the **producer's** own name, taken from its descriptor and never from
+ * the payload — todo-service answers 403 unless the user's token holds a write grant
+ * for exactly that origin, so a payload naming its own origin could only re-name a
+ * capability the producer already has.
  */
-async function send(intent: PendingIntent): Promise<void> {
+async function send(producer: TodoProducer, intent: PendingIntent): Promise<void> {
   switch (intent.destination) {
     case TODOS_CREATE:
-      return sendCreate(intent.payload);
+      return sendCreate(intent.payload, producer.service);
     case TODOS_COMPLETE:
-      return sendTick(intent.payload);
+      return sendTick(intent.payload, producer.service);
     case TODOS_RENAME:
-      return sendRename(intent.payload);
+      return sendRename(intent.payload, producer.service);
     default:
       throw new Error(`unknown destination: ${intent.destination}`);
   }
 }
 
 /**
- * `POST /api/todos/origin` with the producer's body, unreshaped. Only the two fields
- * that must be present are validated; the rest is forwarded verbatim, so a field the
- * producer adds later reaches todo-service without a change here.
+ * `POST /api/todos/origin` with the producer's body, unreshaped, plus the origin it
+ * acts for. Only the fields that must be present are validated; the rest is forwarded
+ * verbatim, so a field the producer adds later reaches todo-service without a change here.
  */
-async function sendCreate(raw: string): Promise<void> {
+async function sendCreate(raw: string, originService: string): Promise<void> {
   const payload = parse<CreatePayload>(raw);
-  if (typeof payload.title !== 'string' || typeof payload.originId !== 'string') {
+  const { title, originId } = payload;
+  if (typeof title !== 'string' || typeof originId !== 'string') {
     throw new TypeError('create intent is missing title or originId');
   }
-  await createTodoWithOrigin(payload as TodoOriginCreateBody);
+  await createTodoWithOrigin({ ...payload, title, originId, originService });
 }
 
 /**
@@ -246,12 +283,13 @@ async function sendCreate(raw: string): Promise<void> {
  * carrying its title. A row written before ticks carried `originId` has no task to
  * name, so it is skipped with a logged reason — never guessed at.
  */
-async function sendTick(raw: string): Promise<void> {
+async function sendTick(raw: string, originService: string): Promise<void> {
   const payload = parse<TickPayload>(raw);
   if (!payload.originId) {
     throw new Error('tick intent carries no originId: skipped');
   }
   await completeTodoByOrigin(payload.originId, {
+    originService,
     ...(payload.title === undefined ? {} : { title: payload.title }),
     ...(payload.occurrence === undefined ? {} : { occurrence: payload.occurrence }),
   });
@@ -263,7 +301,7 @@ async function sendTick(raw: string): Promise<void> {
  * A rename names a title or it is not one, so a payload without it is a skip with a
  * logged reason rather than a request that would do nothing.
  */
-async function sendRename(raw: string): Promise<void> {
+async function sendRename(raw: string, originService: string): Promise<void> {
   const payload = parse<RenamePayload>(raw);
   if (!payload.originId) {
     throw new Error('rename intent carries no originId: skipped');
@@ -274,7 +312,7 @@ async function sendRename(raw: string): Promise<void> {
   await callService(
     TODO_API_URL,
     `/api/todos/origin/${encodeURIComponent(payload.originId)}/rename`,
-    { method: 'POST', body: JSON.stringify({ title: payload.title }) },
+    { method: 'POST', body: JSON.stringify({ title: payload.title, originService }) },
   );
 }
 

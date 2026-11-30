@@ -708,30 +708,36 @@ export class TodosService {
 
   /**
    * `POST /api/todos/origin` — a producer client creates a todo on the user's
-   * behalf (`SPEC-todo-origin` §7). The write goes through the app's own create
-   * path, so the owner's cache generation bumps like any app write; only
-   * `originId` comes from the request, and `ownerSub` from the verified `sub`.
+   * behalf for the origin the body names (`SPEC-todo-origin` §7). The write goes
+   * through the app's own create path, so the owner's cache generation bumps like
+   * any app write; `originId` comes from the request, `ownerSub` from the verified
+   * `sub`, and `originService` from the request **after** the grant table confirms
+   * the caller holds a write grant for exactly that origin.
    */
   async createWithOrigin(
     principal: Principal,
     input: CreateWithOriginDto,
   ): Promise<OriginatedTodo> {
-    const originService = await this.grantedOrigin(principal.sub, principal.clientId);
-    const todo = await this.create(principal.sub, { ...input, originService });
-    return { ...todo, originService, originId: input.originId };
+    await this.assertWriteGrant(principal, input.originService);
+    const todo = await this.create(principal.sub, input);
+    return { ...todo, originService: input.originService, originId: input.originId };
   }
 
   /**
-   * The origin this owner granted the caller's verified `client_id`, or 403. Fail
-   * closed: a token carrying no `client_id` holds no grant row, and a grant is per
-   * owner — the same client writing for a user who granted it nothing may not
+   * The request may NAME an origin; this is where the name is answered. A write is
+   * authorised for exactly `originService` — the row must exist for it — so naming
+   * one the caller was not granted is a 403 and never a silent switch to one it was
+   * (one client may hold a grant per origin, so "the" granted origin is ambiguous).
+   *
+   * Fail closed: a token carrying no `client_id` holds no grant row, and a grant is
+   * per owner — the same client writing for a user who granted it nothing may not
    * create by origin at all.
    */
-  private async grantedOrigin(ownerSub: string, clientId: string | null): Promise<string> {
-    const originService =
-      clientId === null ? null : await this.grants.findGrantedOrigin(ownerSub, clientId);
-    if (originService === null) throw new ForbiddenException('No origin grant for this client');
-    return originService;
+  private async assertWriteGrant(principal: Principal, originService: string): Promise<void> {
+    const granted =
+      principal.clientId !== null &&
+      (await this.grants.hasWriteGrant(principal.sub, principal.clientId, originService));
+    if (!granted) throw new ForbiddenException('No origin grant for this client');
   }
 
   /**
@@ -815,15 +821,15 @@ export class TodosService {
    * with it comes from this service's own table, so the caller picks the origin and
    * the service picks the consent text.
    *
-   * An upsert on the full key `(ownerSub, clientId, direction)`, because a grant is a
-   * current permission: enabling meals twice refreshes one row and its consent,
-   * while enabling focus beside it adds the read row and leaves the write row
-   * untouched — the two share the BFF's single `app` client id. The direction and
-   * read scope come from the origin itself (`SELF_SERVICE_GRANT`), never from the
-   * body: a request that could name either would be granting itself a capability no
-   * screen offered. The grant is read straight from the repository on every origin
-   * write and never cached (see `GrantsService`), so there is no cache entry to
-   * invalidate here.
+   * An upsert on the full key `(ownerSub, clientId, direction, originService)`,
+   * because a grant is a current permission: enabling meals twice refreshes one row
+   * and its consent, while enabling meditation beside it adds a second write row and
+   * leaves the meals row untouched — all of them share the BFF's single `app` client
+   * id. The direction and read scope come from the origin itself
+   * (`SELF_SERVICE_GRANT`), never from the body: a request that could name either
+   * would be granting itself a capability no screen offered. The grant is read
+   * straight from the repository on every origin write and never cached (see
+   * `GrantsService`), so there is no cache entry to invalidate here.
    */
   async grantOwnOrigin(principal: Principal, dto: GrantOwnOriginDto): Promise<OwnGrantView> {
     if (principal.clientId === null) {
@@ -865,14 +871,12 @@ export class TodosService {
   async completeByOrigin(
     principal: Principal,
     originId: string,
-    dto: CompleteByOriginDto = {},
+    dto: CompleteByOriginDto,
   ): Promise<OriginatedTodo> {
     const occurrence =
       dto.occurrence === undefined ? undefined : this.normalizeDue(dto.occurrence, this.tz);
-    const origin: OriginRef = {
-      service: await this.grantedOrigin(principal.sub, principal.clientId),
-      id: originId,
-    };
+    const origin: OriginRef = { service: dto.originService, id: originId };
+    await this.assertWriteGrant(principal, origin.service);
     const todo = await this.loadOriginTodo(principal.sub, origin);
     this.assertOccurrenceNotAhead(todo, occurrence);
     // The ownership resolve above is the only read; the write decides idempotency.
@@ -908,10 +912,8 @@ export class TodosService {
     originId: string,
     dto: RenameByOriginDto,
   ): Promise<OriginatedTodo> {
-    const origin: OriginRef = {
-      service: await this.grantedOrigin(principal.sub, principal.clientId),
-      id: originId,
-    };
+    const origin: OriginRef = { service: dto.originService, id: originId };
+    await this.assertWriteGrant(principal, origin.service);
     const todo = await this.loadOriginTodo(principal.sub, origin);
     if (todo.done) throw new ConflictException('cannot rename a completed todo');
 
@@ -986,15 +988,31 @@ export class TodosService {
   }
 
   /**
-   * A pinned occurrence later than the row's due is refused: a producer must not
-   * pre-tick a day that has not arrived. An occurrence at or before the due is
-   * accepted — a late delivery of an overdue occurrence is legitimate.
+   * Refuse a pinned occurrence that is ahead of the row's due **and** has not arrived yet.
+   *
+   * The guard's purpose is "a producer must not pre-tick a day that has not arrived".
+   * Comparing against `dueDate` alone enforced that for a one-off and broke it for a
+   * repeating row: a daily task left unticked keeps an old `dueDate`, while the producer
+   * pins the day the user actually acted, so an overdue catch-up — which the roadmap calls
+   * legitimate ("skip breakfast → the row stays where it is, shown as overdue", then a
+   * later log ticks it) — was refused with a 400 that no retry could ever get past. Those
+   * rows sat pending forever (oldest 2026-11-28, attempts 34,354).
+   *
+   * The second comparison restores the original intent without weakening it: an occurrence
+   * is only refused when it is *both* ahead of the due *and* still on the far side of the
+   * configured zone's now. A late delivery of an occurrence that has already happened is
+   * accepted, exactly as this method has always documented.
+   *
+   * Idempotency does not depend on this guard: the occurrence pin still makes a redelivery
+   * for an already-logged occurrence a no-op, and the completion table's unique index still
+   * decides it.
    */
   private assertOccurrenceNotAhead(todo: Todo, occurrence: string | undefined): void {
     if (occurrence === undefined || todo.dueDate === null) return;
-    if (dueSortKey(occurrence, this.tz) > dueSortKey(todo.dueDate, this.tz)) {
-      throw new BadRequestException("occurrence is after the todo's dueDate");
-    }
+    const occurrenceKey = dueSortKey(occurrence, this.tz);
+    if (occurrenceKey <= dueSortKey(todo.dueDate, this.tz)) return;
+    if (occurrenceKey <= this.nowLocal()) return;
+    throw new BadRequestException("occurrence is after the todo's dueDate");
   }
 
   /**
