@@ -986,15 +986,31 @@ export class TodosService {
   }
 
   /**
-   * A pinned occurrence later than the row's due is refused: a producer must not
-   * pre-tick a day that has not arrived. An occurrence at or before the due is
-   * accepted — a late delivery of an overdue occurrence is legitimate.
+   * Refuse a pinned occurrence that is ahead of the row's due **and** has not arrived yet.
+   *
+   * The guard's purpose is "a producer must not pre-tick a day that has not arrived".
+   * Comparing against `dueDate` alone enforced that for a one-off and broke it for a
+   * repeating row: a daily task left unticked keeps an old `dueDate`, while the producer
+   * pins the day the user actually acted, so an overdue catch-up — which the roadmap calls
+   * legitimate ("skip breakfast → the row stays where it is, shown as overdue", then a
+   * later log ticks it) — was refused with a 400 that no retry could ever get past. Those
+   * rows sat pending forever (oldest 2026-11-28, attempts 34,354).
+   *
+   * The second comparison restores the original intent without weakening it: an occurrence
+   * is only refused when it is *both* ahead of the due *and* still on the far side of the
+   * configured zone's now. A late delivery of an occurrence that has already happened is
+   * accepted, exactly as this method has always documented.
+   *
+   * Idempotency does not depend on this guard: the occurrence pin still makes a redelivery
+   * for an already-logged occurrence a no-op, and the completion table's unique index still
+   * decides it.
    */
   private assertOccurrenceNotAhead(todo: Todo, occurrence: string | undefined): void {
     if (occurrence === undefined || todo.dueDate === null) return;
-    if (dueSortKey(occurrence, this.tz) > dueSortKey(todo.dueDate, this.tz)) {
-      throw new BadRequestException("occurrence is after the todo's dueDate");
-    }
+    const occurrenceKey = dueSortKey(occurrence, this.tz);
+    if (occurrenceKey <= dueSortKey(todo.dueDate, this.tz)) return;
+    if (occurrenceKey <= this.nowLocal()) return;
+    throw new BadRequestException("occurrence is after the todo's dueDate");
   }
 
   /**
