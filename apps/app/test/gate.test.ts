@@ -134,21 +134,37 @@ describe('public paths', () => {
       '/manifest-feedback.json',
       '/manifest-meals.json',
       '/manifest-pomodoro.json',
+      '/manifest-meditation.json',
       '/icon-notes.png',
       '/icon-todos.png',
       '/icon-feedback.png',
       '/icon-meals.png',
       '/icon-pomodoro.png',
+      '/icon-meditation.png',
       '/icon.svg',
       '/favicon.ico',
+      '/sounds/gong.mp3',
+      '/sounds/bowl.mp3',
     ]) {
       expect(isPublicPath(p)).toBe(true);
     }
   });
 
   it('does not exempt app content or the BFF', () => {
-    for (const p of ['/', '/notes/trash', '/notes/new', '/api/notes/flush', '/notes/abc']) {
+    for (const p of [
+      '/',
+      '/notes/trash',
+      '/notes/new',
+      '/api/notes/flush',
+      '/notes/abc',
+      '/api/meditation/bells',
+    ]) {
       expect(isPublicPath(p)).toBe(false);
     }
+  });
+
+  it('matches the sounds directory, not any path that merely starts with its name', () => {
+    expect(isPublicPath('/sounds')).toBe(false);
+    expect(isPublicPath('/soundsome-other/thing.mp3')).toBe(false);
   });
 });
