@@ -1,6 +1,6 @@
 import { jest } from '@jest/globals';
 import 'reflect-metadata';
-import { NotFoundException } from '@nestjs/common';
+import { ForbiddenException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { rmSync } from 'fs';
 import { EntityManager, QueryFailedError } from 'typeorm';
@@ -24,7 +24,7 @@ import { FakeRedisClient } from './fake-redis.js';
 
 const GRANTED = 'meal-service';
 /** A second owner's grant for the same producer client — a different origin. */
-const OTHER_GRANTED = 'calendar-service';
+const OTHER_GRANTED = 'meditation-service';
 const OTHER_USER = 'user-b';
 
 /** Records every read-through call and every generation bump. */
@@ -119,7 +119,12 @@ describe('Origin write guards (service seam)', () => {
     Number.parseInt(client.store.get(generationKey(SUB)) ?? '0', 10) || 0;
 
   const originedTodo = async (originId: string, dueDate: string | null = null): Promise<Todo> => {
-    await h.todos.createWithOrigin(principalOf(), { title: 'prep', originId, dueDate });
+    await h.todos.createWithOrigin(principalOf(), {
+      title: 'prep',
+      originId,
+      originService: GRANTED,
+      dueDate,
+    });
     const [row] = await h.dataSource.getRepository(Todo).find({ where: { originId } });
     return row;
   };
@@ -129,9 +134,9 @@ describe('Origin write guards (service seam)', () => {
       await originedTodo('guard-complete-1');
       rejectAllWrites(otherFailure());
 
-      await expect(h.todos.completeByOrigin(principalOf(), 'guard-complete-1')).rejects.toThrow(
-        'database is locked',
-      );
+      await expect(
+        h.todos.completeByOrigin(principalOf(), 'guard-complete-1', { originService: GRANTED }),
+      ).rejects.toThrow('database is locked');
     });
 
     it('still swallows the UNIQUE violation itself', async () => {
@@ -139,7 +144,9 @@ describe('Origin write guards (service seam)', () => {
       rejectAllWrites(uniqueViolation());
 
       // The repeat answers the pre-write state; no throw, no second row.
-      const view = await h.todos.completeByOrigin(principalOf(), 'guard-complete-2');
+      const view = await h.todos.completeByOrigin(principalOf(), 'guard-complete-2', {
+        originService: GRANTED,
+      });
 
       expect(view.originId).toBe('guard-complete-2');
       expect(
@@ -153,7 +160,11 @@ describe('Origin write guards (service seam)', () => {
       rejectAllWrites(otherFailure());
 
       await expect(
-        h.todos.createWithOrigin(principalOf(), { title: 'prep', originId: 'guard-create-1' }),
+        h.todos.createWithOrigin(principalOf(), {
+          title: 'prep',
+          originId: 'guard-create-1',
+          originService: GRANTED,
+        }),
       ).rejects.toThrow('database is locked');
     });
   });
@@ -161,7 +172,11 @@ describe('Origin write guards (service seam)', () => {
   describe('the origin lookup is owner-scoped', () => {
     it("stamps each owner's own granted origin for the same producer client", async () => {
       const mine = await originedTodo('guard-scope-1');
-      await h.todos.createWithOrigin(otherOwner(), { title: 'prep', originId: 'guard-scope-1' });
+      await h.todos.createWithOrigin(otherOwner(), {
+        title: 'prep',
+        originId: 'guard-scope-1',
+        originService: OTHER_GRANTED,
+      });
       const theirs = await h.dataSource
         .getRepository(Todo)
         .findOneByOrFail({ ownerSub: OTHER_USER, originId: 'guard-scope-1' });
@@ -170,14 +185,35 @@ describe('Origin write guards (service seam)', () => {
       expect(theirs.originService).toBe(OTHER_GRANTED);
     });
 
+    it('refuses an origin the client was not granted, and writes nothing', async () => {
+      // The client holds `meal-service` only. Naming meditation is a 403 — never a
+      // silent switch to the origin it does hold, and never a 404 leak about rows it
+      // cannot see.
+      const response = await h.todos
+        .createWithOrigin(principalOf(), {
+          title: 'sneak in',
+          originId: 'guard-foreign-origin',
+          originService: OTHER_GRANTED,
+        })
+        .catch((err: unknown) => err);
+
+      expect((response as ForbiddenException).getStatus()).toBe(403);
+      expect((response as ForbiddenException).message).toBe('No origin grant for this client');
+      expect(
+        await h.dataSource
+          .getRepository(Todo)
+          .count({ where: { originId: 'guard-foreign-origin' } }),
+      ).toBe(0);
+    });
+
     it("answers another owner's origin id with the same 404 a nonexistent id gets", async () => {
       const todo = await originedTodo('guard-oracle-1');
 
       const foreign = await h.todos
-        .completeByOrigin(otherOwner(), 'guard-oracle-1')
+        .completeByOrigin(otherOwner(), 'guard-oracle-1', { originService: OTHER_GRANTED })
         .catch((err: unknown) => err);
       const missing = await h.todos
-        .completeByOrigin(otherOwner(), 'guard-never-existed')
+        .completeByOrigin(otherOwner(), 'guard-never-existed', { originService: OTHER_GRANTED })
         .catch((err: unknown) => err);
 
       expect(foreign).toBeInstanceOf(NotFoundException);
@@ -201,7 +237,11 @@ describe('Origin write guards (service seam)', () => {
       cache.bumps.length = 0;
 
       await expect(
-        h.todos.createWithOrigin(principalOf(), { title: 'again', originId: 'gen-create-2' }),
+        h.todos.createWithOrigin(principalOf(), {
+          title: 'again',
+          originId: 'gen-create-2',
+          originService: GRANTED,
+        }),
       ).rejects.toThrow('already used');
 
       expect(cache.bumps).toEqual([]);
@@ -212,11 +252,11 @@ describe('Origin write guards (service seam)', () => {
       await originedTodo('gen-complete-1');
       cache.bumps.length = 0;
 
-      await h.todos.completeByOrigin(principalOf(), 'gen-complete-1');
+      await h.todos.completeByOrigin(principalOf(), 'gen-complete-1', { originService: GRANTED });
       expect(cache.bumps).toEqual([SUB]);
 
       cache.bumps.length = 0;
-      await h.todos.completeByOrigin(principalOf(), 'gen-complete-1');
+      await h.todos.completeByOrigin(principalOf(), 'gen-complete-1', { originService: GRANTED });
       expect(cache.bumps).toEqual([]);
       expect(currentGen()).toBe(2);
     });

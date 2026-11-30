@@ -219,6 +219,7 @@ test('a create intent becomes POST /api/todos/origin with its payload intact', a
   expect(todoBody('/api/todos/origin')).toEqual({
     title: 'Eat Breakfast to reach 2200 kcal',
     originId: 'meal:breakfast',
+    originService: 'meal-service',
     repeat: 'daily',
     dueDate: '2026-09-03',
   });
@@ -231,6 +232,7 @@ test('a tick intent completes the origin task it names, pinned to its occurrence
   await deliverPendingTodos();
 
   expect(todoBody('/api/todos/origin/meal%3Abreakfast/complete')).toEqual({
+    originService: 'meal-service',
     title: 'Eat Breakfast to reach 2200 kcal',
     occurrence: '2026-09-03',
   });
@@ -316,6 +318,7 @@ test('a rename intent re-titles the task it names, and carries no occurrence', a
   expect(todoCalls()).toEqual(['/api/todos/origin/meal%3Abreakfast/rename']);
   expect(todoBody('/api/todos/origin/meal%3Abreakfast/rename')).toEqual({
     title: 'Eat Breakfast to reach 2500 kcal',
+    originService: 'meal-service',
   });
   expect(reportedRecords()).toEqual([{ id: 'i10', published: true }]);
 });

@@ -6,11 +6,13 @@ import { dirname, join, resolve } from 'node:path';
  * `grant-origin` — the human-run CLI that provisions `origin_grant` rows
  * (`SPEC-todo-origin` §9.12).
  *
- * A grant is one **user** allowing one **producer app** one capability — write the
- * origin's todos, or read the user's tasks — so the row is keyed
- * `(ownerSub, clientId, direction)`. This script is the only sanctioned writer of
- * the table outside the service: no request creates a grant, and no service code
- * path ever calls it.
+ * A grant is one **user** allowing one **producer app** one capability for one origin —
+ * write that origin's todos, or read the user's tasks — so the row is keyed
+ * `(ownerSub, clientId, direction, originService)`. This script is the only sanctioned
+ * writer of the table outside the service: no request creates a grant, and no service
+ * code path ever calls it. The origin is in the key because the BFF presents one
+ * `client_id` for every app it proxies: a user enabling meals and meditation holds two
+ * write grants for that one client, and neither may overwrite the other.
  *
  * The table DDL below is written by hand and must stay byte-equal to the DDL
  * TypeORM's better-sqlite3 `synchronize` derives from `OriginGrant` —
@@ -33,9 +35,9 @@ const ORIGIN_GRANT_DDL =
   '"direction" text NOT NULL DEFAULT (\'write\'), "originService" text NOT NULL, ' +
   '"scope" text, "grantedAt" datetime NOT NULL, ' +
   '"disclosure" text, "disclosureHash" text, ' +
-  'CONSTRAINT "UQ_origin_grant_owner_client_direction" UNIQUE ' +
-  '("ownerSub", "clientId", "direction"), ' +
-  'PRIMARY KEY ("ownerSub", "clientId", "direction"))';
+  'CONSTRAINT "UQ_origin_grant_owner_client_direction_origin" UNIQUE ' +
+  '("ownerSub", "clientId", "direction", "originService"), ' +
+  'PRIMARY KEY ("ownerSub", "clientId", "direction", "originService"))';
 
 const DEFAULT_DB_PATH = 'apps/todo-service/data/todo.db';
 
@@ -122,36 +124,35 @@ export function ensureOriginGrantTable(db: Database.Database): void {
 
 function findGrant(
   db: Database.Database,
-  ownerSub: string,
-  clientId: string,
+  grant: GrantRequest,
   direction: GrantDirection,
 ): GrantRow | undefined {
   return db
     .prepare(
       'SELECT "ownerSub", "clientId", "direction", "originService", "grantedAt" ' +
         'FROM "origin_grant" ' +
-        'WHERE "ownerSub" = ? AND "clientId" = ? AND "direction" = ?',
+        'WHERE "ownerSub" = ? AND "clientId" = ? AND "direction" = ? AND "originService" = ?',
     )
-    .get(ownerSub, clientId, direction) as GrantRow | undefined;
+    .get(grant.ownerSub, grant.clientId, direction, grant.originService) as GrantRow | undefined;
 }
 
 /**
- * Insert the grant, or overwrite the origin of an existing
- * `(ownerSub, clientId, direction)`. A grant is a current permission, not an event
- * log: re-granting the same triple a different origin is an update, never a second
- * row — while a read grant for that same pair is a different triple, so it adds a
- * row beside the write grant instead of replacing it.
+ * Insert the grant, or refresh the row that already exists for exactly this
+ * `(ownerSub, clientId, direction, originService)`. A grant is a current permission,
+ * not an event log: re-running the same command refreshes one row and its timestamp,
+ * never adds a second. Any other key — a second origin for the same client, or a read
+ * grant beside the write one — is a different row, because the BFF's single `app`
+ * client writes for every producer and one grant must not evict another.
  */
 export function grantOrigin(db: Database.Database, grant: GrantRequest): GrantOutcome {
   const direction = grant.direction ?? 'write';
-  const existed = findGrant(db, grant.ownerSub, grant.clientId, direction) !== undefined;
+  const existed = findGrant(db, grant, direction) !== undefined;
   db.prepare(
     'INSERT INTO "origin_grant" ' +
       '("ownerSub", "clientId", "direction", "originService", "scope", "grantedAt") ' +
       'VALUES (?, ?, ?, ?, ?, ?) ' +
-      'ON CONFLICT ("ownerSub", "clientId", "direction") DO UPDATE SET ' +
-      '"originService" = excluded."originService", "scope" = excluded."scope", ' +
-      '"grantedAt" = excluded."grantedAt"',
+      'ON CONFLICT ("ownerSub", "clientId", "direction", "originService") DO UPDATE SET ' +
+      '"scope" = excluded."scope", "grantedAt" = excluded."grantedAt"',
   ).run(
     grant.ownerSub,
     grant.clientId,
@@ -183,13 +184,16 @@ export function revokeGrant(
   return result.changes > 0 ? 'revoked' : 'missing';
 }
 
-/** Every grant, ordered by owner, client then direction so a listing is stable. */
+/**
+ * Every grant, ordered by owner, client, direction then origin so a listing holding
+ * two write grants for one client is stable.
+ */
 export function listGrants(db: Database.Database): GrantRow[] {
   return db
     .prepare(
       'SELECT "ownerSub", "clientId", "direction", "originService", "grantedAt" ' +
         'FROM "origin_grant" ' +
-        'ORDER BY "ownerSub" ASC, "clientId" ASC, "direction" ASC',
+        'ORDER BY "ownerSub" ASC, "clientId" ASC, "direction" ASC, "originService" ASC',
     )
     .all() as GrantRow[];
 }
