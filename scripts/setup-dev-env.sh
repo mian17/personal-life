@@ -26,15 +26,18 @@ trap 'rm -f "$TEMPLATE"' EXIT
 # pick KEY -> value from the base checkout's .env.development, then .env.
 pick() {
   for f in "$BASE/.env.development" "$BASE/.env"; do
-    [ -f "$f" ] || continue
+    [[ -f "$f" ]] || continue
     v="$(grep -m1 "^$1=" "$f" | cut -d= -f2- || true)"
-    [ -n "$v" ] && { printf '%s' "$v"; return 0; }
+    [[ -n "$v" ]] && { printf '%s' "$v"; return 0; }
   done
   return 1
 }
 
 # secret_or_gen KEY -> pick, or generate 32 random bytes base64.
-secret_or_gen() { pick "$1" || openssl rand -base64 32; }
+secret_or_gen() {
+  local key="$1"
+  pick "$key" || openssl rand -base64 32
+}
 
 # Throwaway infra credentials for the dev pair (scripts/dev-infra.sh reads
 # these back and starts the containers with them). Random per generation:
@@ -62,7 +65,11 @@ MEAL_API_URL=http://127.0.0.1:3106
 MEAL_TODOS_API_URL=http://127.0.0.1:3105
 # focus-service -> todo-service (checking a task-linked session is readable).
 FOCUS_TODOS_API_URL=http://127.0.0.1:3105
+# meditation-service -> todo-service (the sitting switch's grant + seed call).
+MEDITATION_TODOS_API_URL=http://127.0.0.1:3105
 FOCUS_API_URL=http://127.0.0.1:3107
+# the sitting screens reach meditation-service through this one base.
+MEDITATION_API_URL=http://127.0.0.1:3109
 
 # --- content-encryption master keys (per-service custody) -------------------
 NOTE_MASTER_KEY=$(secret_or_gen NOTE_MASTER_KEY)
@@ -71,6 +78,7 @@ TODO_MASTER_KEY=$(secret_or_gen TODO_MASTER_KEY)
 MEAL_MASTER_KEY=$(secret_or_gen MEAL_MASTER_KEY)
 FEEDBACK_MASTER_KEY=$(secret_or_gen FEEDBACK_MASTER_KEY)
 FOCUS_MASTER_KEY=$(secret_or_gen FOCUS_MASTER_KEY)
+MEDITATION_MASTER_KEY=$(secret_or_gen MEDITATION_MASTER_KEY)
 
 # --- feedback service: throwaway pair from scripts/dev-infra.sh
 # 5433/5673, never the compose pair on 5432/5672: production owns those ports.
@@ -80,8 +88,14 @@ FEEDBACK_DB_PASSWORD=${FB_DB_PW}
 FEEDBACK_RABBITMQ_PASSWORD=${FB_MQ_PW}
 FEEDBACK_DB_URL=postgresql://feedback:${FB_DB_PW}@127.0.0.1:5433/feedback
 RABBITMQ_URL=amqp://feedback:${FB_MQ_PW}@127.0.0.1:5673
-# --- focus-service: SQLite beside the other file-backed services
-FOCUS_DB_PATH=data/focus.db
+# --- focus-service: SQLite beside the other file-backed services.
+# The variable is focus's own; the dev filename is the shared one, so every dev
+# database a run leaves behind is called scratch.db.
+FOCUS_DB_PATH=data/scratch.db
+# --- meditation-service: the same file-backed shape, and the same dev filename.
+# Relative, so it lands under the workspace's own data/ (the app factory makes the
+# directory); a sitting's numbers are enc.v1. envelopes under MEDITATION_MASTER_KEY.
+MEDITATION_DB_PATH=data/scratch.db
 
 # --- todo-service -----------------------------------------------------------
 TODO_TIMEZONE=Asia/Ho_Chi_Minh
@@ -99,6 +113,12 @@ NEXT_TELEMETRY_DISABLED=1
 SEED_USERNAME=dev
 SEED_PASSWORD=test123
 IDP_ISSUER=http://127.0.0.1:3102
+# meditation-service verifier pair. Both are optional: the shared verifier derives
+# the JWKS URL from IDP_ISSUER (its /jwks path) and the audience from the one
+# ecosystem-wide life-api. Spelled out so the sitting switch's config is readable
+# here rather than inferred from that default.
+MEDITATION_IDP_JWKS_URL=http://127.0.0.1:3102/jwks
+MEDITATION_SERVICE_AUDIENCE=life-api
 OIDC_APP_CLIENT_ID=app
 OIDC_APP_CLIENT_SECRET=dev-secret-not-a-real-secret
 OIDC_APP_REDIRECT_URI=http://127.0.0.1:3100/auth/callback
@@ -108,20 +128,21 @@ OIDC_AUDIENCE_MAP=https://note-service=life-api,https://tags-service=life-api,ht
 
 # --- @life/ops CLI + MCP (packages/ops) -------------------------------------
 # LIFE_OPS_SERVICE is the list of bare module names the CLI loads, comma-separated,
-# so one process drives all six dev services.
+# so one process drives all seven dev services.
 # LIFE_OPS_API_BASE_<NAME> is each service's own address on this host
-# (ports 3100-3108). A lone service also accepts the shared LIFE_OPS_API_BASE
+# (ports 3100-3109). A lone service also accepts the shared LIFE_OPS_API_BASE
 # below; several services never share one base.
 # LIFE_OPS_CLIENT_ID is the seeded public PKCE client (dev), one token per process.
 # LIFE_OPS_RESOURCE is never dialled: the IdP maps it via OIDC_AUDIENCE_MAP to
 # the life-api audience every service verifies. Must be absolute; node-oidc-provider rejects else.
-LIFE_OPS_SERVICE=notes,todo,meal,tags,focus,feedback
+LIFE_OPS_SERVICE=notes,todo,meal,tags,focus,feedback,meditation
 LIFE_OPS_API_BASE_NOTES=http://127.0.0.1:3101
 LIFE_OPS_API_BASE_TAGS=http://127.0.0.1:3104
 LIFE_OPS_API_BASE_TODO=http://127.0.0.1:3105
 LIFE_OPS_API_BASE_MEAL=http://127.0.0.1:3106
 LIFE_OPS_API_BASE_FOCUS=http://127.0.0.1:3107
 LIFE_OPS_API_BASE_FEEDBACK=http://127.0.0.1:3108
+LIFE_OPS_API_BASE_MEDITATION=http://127.0.0.1:3109
 LIFE_OPS_API_BASE=http://127.0.0.1:3101
 LIFE_OPS_CLIENT_ID=dev
 LIFE_OPS_RESOURCE=https://life-ops

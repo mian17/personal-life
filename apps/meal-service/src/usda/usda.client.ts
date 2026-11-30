@@ -2,8 +2,9 @@ import { type NutrientVector } from '@life/nutrition';
 import { mapUsdaNutrients, type UsdaNutrientRow } from './mapping.js';
 
 /**
- * The USDA FoodData Central client — `usda-source`'s only HTTP boundary
- * (`docs/specs/SPEC-usda-source.md`, `docs/research/usda-fdc-api.md`).
+ * The USDA FoodData Central client — `usda-source`'s only HTTP boundary. The
+ * authority is the FoodData Central API itself: `/v1/foods/search` and
+ * `/v1/foods` are the two endpoints this module speaks.
  *
  * Two calls, one shape of failure:
  *

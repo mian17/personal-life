@@ -1,14 +1,26 @@
-import { IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
+import { IsIn, IsNotEmpty, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
 import { TODO_TITLE_MAX } from '@life/shared';
 import { ISO_DUE } from '../due-time.js';
+import { SELF_SERVICE_ORIGINS, type SelfServiceOrigin } from './grant-own-origin.dto.js';
 
 /**
- * `POST /api/todos/origin/:originId/complete` body — an optional refresh of the
- * title, so a producer can carry a changed target (a calorie goal, say) on the
- * tick instead of leaving the user a stale number (`SPEC-todo-origin` §9.15).
- * Omitting the body leaves the stored title untouched.
+ * `POST /api/todos/origin/:originId/complete` body — the origin the tick acts for,
+ * plus an optional refresh of the title, so a producer can carry a changed target
+ * (a calorie goal, say) on the tick instead of leaving the user a stale number
+ * (`SPEC-todo-origin` §9.15). Omitting the title leaves the stored title untouched.
+ *
+ * `originService` is required because a tick must name what it ticks: one client may
+ * hold a write grant per origin, so "the" granted origin is ambiguous. Naming one the
+ * caller was not granted is a 403; the service checks the name against the grant table.
  */
 export class CompleteByOriginDto {
+  /** The origin this tick acts for; one of `SELF_SERVICE_ORIGINS`. */
+  @IsString()
+  @IsIn(SELF_SERVICE_ORIGINS, {
+    message: `originService must be one of: ${SELF_SERVICE_ORIGINS.join(', ')}`,
+  })
+  originService: SelfServiceOrigin;
+
   @IsOptional()
   @IsString()
   @IsNotEmpty()

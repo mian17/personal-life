@@ -26,11 +26,17 @@ export {
 export { KeysModule, createMasterKey } from './keys/keys.module.js';
 export { KeysService, MASTER_KEY, type KeysOptions } from './keys/keys.service.js';
 export { UserKeys } from './keys/user-keys.entity.js';
+export { SERVICE_LOG_LEVELS, ServiceLogger } from './logging/service-logger.js';
+export {
+  createServiceApplication,
+  type ServiceApplicationOptions,
+} from './logging/create-service-application.js';
 export { GrantsModule } from './grants/grants.module.js';
 export { GrantsService, type ReadGrant } from './grants/grants.service.js';
 export {
   FOCUS_TODO_DISCLOSURE,
   MEAL_TODO_DISCLOSURE,
+  MEDITATION_TODO_DISCLOSURE,
   disclosureHash,
 } from './grants/disclosure.js';
 export {
@@ -86,6 +92,11 @@ export {
   type OutboxOutcome,
   type PendingIntent,
 } from './outbox/outbox.service.js';
+export { OutboxOutcomeDto, OutboxOutcomesDto } from './outbox/outbox-delivery.dto.js';
+export {
+  OutboxDeliveryController,
+  type OwnerSwitchRevoker,
+} from './outbox/outbox-delivery.controller.js';
 export {
   OUTBOX_ERROR_MAX_CHARS,
   OUTBOX_POLL_INTERVAL_MS,
@@ -100,3 +111,14 @@ export {
   type OutboxDelivery,
   type OutboxMessage,
 } from './outbox/outbox-delivery.js';
+export {
+  ORIGIN_GRANT_PATH,
+  TODOS_COMPLETE,
+  TODOS_CREATE,
+  TODOS_RENAME,
+  TODOS_RENAME_PRODUCER,
+  type CreateIntent,
+  type RenameIntent,
+  type TickIntent,
+  type TodoTitleRefresher,
+} from './outbox/todo-intents.js';

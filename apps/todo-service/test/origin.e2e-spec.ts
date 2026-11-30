@@ -32,7 +32,7 @@ const GRANTED_ORIGIN = 'meal-service';
 const APP_USER = 'user-a';
 /** A second user who granted the same producer client, for a different origin. */
 const OTHER_USER = 'user-b';
-const OTHER_GRANTED_ORIGIN = 'calendar-service';
+const OTHER_GRANTED_ORIGIN = 'meditation-service';
 
 let tokenWithGrant = '';
 let tokenWithoutGrant = '';
@@ -90,12 +90,25 @@ describe('Origin API (e2e)', () => {
   });
 
   const server = () => app.getHttpServer();
-  const createWithOrigin = (body: Record<string, unknown>, token = tokenWithGrant) =>
-    auth(request(server()).post('/api/todos/origin'), token).send(body);
+  /** A create naming the origin it acts for — the request supplies it, the grant check decides. */
+  const createWithOrigin = (
+    body: Record<string, unknown>,
+    token = tokenWithGrant,
+    originService: string = GRANTED_ORIGIN,
+  ) => auth(request(server()).post('/api/todos/origin'), token).send({ ...body, originService });
   const todosByOriginId = (originId: string) =>
     dataSource.getRepository(Todo).find({ where: { originId } });
-  const completeByOrigin = (originId: string, token = tokenWithGrant) =>
-    auth(request(server()).post(`/api/todos/origin/${originId}/complete`), token);
+  /** A tick naming its origin; `body` carries the optional title and occurrence pin. */
+  const completeByOrigin = (
+    originId: string,
+    body: Record<string, unknown> = {},
+    token = tokenWithGrant,
+    originService: string = GRANTED_ORIGIN,
+  ) =>
+    auth(request(server()).post(`/api/todos/origin/${originId}/complete`), token).send({
+      ...body,
+      originService,
+    });
   const completionsOf = (todoId: string) =>
     dataSource.getRepository(TodoCompletion).find({ where: { todoId } });
   /** The service zone's calendar date today — the shape a date-only due is stored in. */
@@ -139,6 +152,7 @@ describe('Origin API (e2e)', () => {
       const ownerB = await createWithOrigin(
         { title: 'lunch for b', originId: 'meal-shared' },
         await harness.sign({ subject: OTHER_USER, clientId: PRODUCER_A }),
+        OTHER_GRANTED_ORIGIN,
       );
 
       expect(ownerA.status).toBe(201);
@@ -155,6 +169,7 @@ describe('Origin API (e2e)', () => {
       const ownerB = await createWithOrigin(
         { title: 'meeting for b', originId: 'meal-scoped' },
         await harness.sign({ subject: OTHER_USER, clientId: PRODUCER_A }),
+        OTHER_GRANTED_ORIGIN,
       );
 
       expect(ownerA.body.originService).toBe(GRANTED_ORIGIN);
@@ -255,7 +270,7 @@ describe('Origin API (e2e)', () => {
         .getRepository(Todo)
         .update(todo.id, { updatedAt: new Date('2020-01-01T00:00:00.000Z') });
 
-      const renamed = await completeByOrigin('meal-rename-1').send({ title: 'target 1800' });
+      const renamed = await completeByOrigin('meal-rename-1', { title: 'target 1800' });
 
       expect(renamed.status).toBe(201);
       expect(renamed.body.title).toBe('target 1800');
@@ -278,7 +293,7 @@ describe('Origin API (e2e)', () => {
     it('applies the title when the tick closes a non-repeating todo', async () => {
       await createWithOrigin({ title: 'stale target', originId: 'meal-rename-close' });
 
-      const closed = await completeByOrigin('meal-rename-close').send({ title: 'fresh target' });
+      const closed = await completeByOrigin('meal-rename-close', { title: 'fresh target' });
 
       expect(closed.status).toBe(201);
       expect(closed.body.done).toBe(true);
@@ -290,7 +305,7 @@ describe('Origin API (e2e)', () => {
       await createWithOrigin({ title: 'empty body title', originId: 'meal-nobody-2' });
 
       const bare = await completeByOrigin('meal-nobody-1');
-      const empty = await completeByOrigin('meal-nobody-2').send({});
+      const empty = await completeByOrigin('meal-nobody-2');
 
       expect(bare.status).toBe(201);
       expect(bare.body.title).toBe('no body title');
@@ -328,11 +343,53 @@ describe('Origin API (e2e)', () => {
       expect(await completionsOf('foreign-origin-todo')).toHaveLength(0);
     });
 
+    it('lands a tick against each of two write grants the one client holds', async () => {
+      // The grant-key defect: enabling meditation used to rewrite the meals row, so the
+      // meals tick resolved to meditation's origin and answered 404. With the origin in
+      // the key both rows exist and each producer ticks its own task.
+      await dataSource.getRepository(OriginGrant).insert({
+        ownerSub: APP_USER,
+        clientId: PRODUCER_A,
+        direction: 'write',
+        originService: OTHER_GRANTED_ORIGIN,
+        grantedAt: new Date(),
+      });
+      await createWithOrigin({ title: 'meal task', originId: 'two-grant-meal' });
+      await createWithOrigin(
+        { title: 'meditation task', originId: 'two-grant-sit' },
+        tokenWithGrant,
+        OTHER_GRANTED_ORIGIN,
+      );
+      const [mealTodo] = await todosByOriginId('two-grant-meal');
+      const [meditationTodo] = await todosByOriginId('two-grant-sit');
+
+      const meal = await completeByOrigin('two-grant-meal');
+      const meditation = await completeByOrigin(
+        'two-grant-sit',
+        {},
+        tokenWithGrant,
+        OTHER_GRANTED_ORIGIN,
+      );
+
+      expect(meal.status).toBe(201);
+      expect(meal.body.originService).toBe(GRANTED_ORIGIN);
+      expect(meditation.status).toBe(201);
+      expect(meditation.body.originService).toBe(OTHER_GRANTED_ORIGIN);
+      expect(await completionsOf(mealTodo.id)).toHaveLength(1);
+      expect(await completionsOf(meditationTodo.id)).toHaveLength(1);
+      // Granting the second origin left the first row in place.
+      expect(
+        await dataSource.getRepository(OriginGrant).count({
+          where: { ownerSub: APP_USER, clientId: PRODUCER_A },
+        }),
+      ).toBe(2);
+    });
+
     it('rejects a client with no grant row and logs nothing', async () => {
       await createWithOrigin({ title: 'ungranted tick', originId: 'meal-complete-2' });
       const [todo] = await todosByOriginId('meal-complete-2');
 
-      const response = await completeByOrigin('meal-complete-2', tokenWithoutGrant);
+      const response = await completeByOrigin('meal-complete-2', {}, tokenWithoutGrant);
 
       expect(response.status).toBe(403);
       expect(await completionsOf(todo.id)).toHaveLength(0);
@@ -341,7 +398,7 @@ describe('Origin API (e2e)', () => {
 
   describe('complete by origin, occurrence-pinned', () => {
     const pinned = (originId: string, occurrence: string) =>
-      completeByOrigin(originId).send({ occurrence });
+      completeByOrigin(originId, { occurrence });
 
     it('advances once across two ticks pinned to the same occurrence', async () => {
       await createWithOrigin({

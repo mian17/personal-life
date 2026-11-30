@@ -293,6 +293,10 @@ services:
       # Master key for the owner-key table (own custody, MAP M3). Fail-fast here;
       # the service also refuses to boot without it.
       MEDITATION_MASTER_KEY: ${MEDITATION_MASTER_KEY:?MEDITATION_MASTER_KEY is required (openssl rand -base64 32)}
+      # todo-service base URL for the task-linked sitting switch: the origin grant
+      # and the seed request both read this one knob. No code fallback, same
+      # reasoning as MEAL_TODOS_API_URL.
+      MEDITATION_TODOS_API_URL: ${MEDITATION_TODOS_API_URL:-http://todo-service:3005}
       # Per-service read-through cache (fail-open). Injected here; .env unchanged.
       REDIS_URL: redis://redis-meditation:6379
     volumes:
@@ -405,6 +409,10 @@ services:
       # OIDC relying-party config (values from .env). The issuer must be the
       # browser-reachable URL; the app validates at boot and fails loudly.
       IDP_ISSUER: ${IDP_ISSUER:-}
+      # Same split as note-service's IDP_JWKS_URL: the issuer above stays the
+      # browser-facing URL (only the transport is internal), while discovery and
+      # token calls dial the IdP over the compose network.
+      IDP_INTERNAL_ISSUER: ${IDP_INTERNAL_ISSUER:-http://idp:3003}
       OIDC_APP_CLIENT_ID: ${OIDC_APP_CLIENT_ID:-app}
       OIDC_APP_CLIENT_SECRET: ${OIDC_APP_CLIENT_SECRET:-}
       # Must byte-match OIDC_APP_REDIRECT_URIS registered on the IdP.

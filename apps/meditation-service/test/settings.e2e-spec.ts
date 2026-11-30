@@ -1,6 +1,7 @@
 import { jest } from '@jest/globals';
 import request from 'supertest';
 import { ENC_PREFIX } from '@life/crypto';
+import { GOAL_MAX_MINUTES, GOAL_MIN_MINUTES } from '../src/settings/goal.js';
 import { JwtTestHarness } from './jwt-harness.js';
 import {
   startMeditationApp,
@@ -13,7 +14,7 @@ import {
  * The settings slice over HTTP (`SPEC-meditation-app` §1, §4 assumption 6): one row
  * per owner holding the daily goal, the planned length, and the bell configuration,
  * stored as an `enc.v1.` envelope in `meditation.db` so it survives a restart, with
- * the goal clamped to the 15-minute grid and the bells validated against their bounds.
+ * the goal clamped into its minute range and the bells validated against their bounds.
  *
  * The suite runs the direct-DB path (`REDIS_URL` unset), so a value read back after a
  * restart came from the file, not from a cache. The cached ciphertext shape and the
@@ -117,16 +118,16 @@ describe('Settings (e2e)', () => {
     expect(row.content).not.toContain('plannedMinutes');
   });
 
-  it('clamps the goal at both edges and onto the fifteen-minute grid', async () => {
+  it('clamps the goal at both edges and keeps any whole minute between them', async () => {
     const storedGoal = async (goalMinutes: number): Promise<number> => {
       const response = await putSettings(ownerToken, { goalMinutes, bells: BELLS_OFF }).expect(200);
       return response.body.goalMinutes as number;
     };
 
-    expect(await storedGoal(7)).toBe(15);
-    expect(await storedGoal(495)).toBe(480);
-    expect(await storedGoal(22)).toBe(15);
-    expect(await storedGoal(23)).toBe(30);
+    expect(await storedGoal(0)).toBe(GOAL_MIN_MINUTES);
+    expect(await storedGoal(10_000)).toBe(GOAL_MAX_MINUTES);
+    expect(await storedGoal(22)).toBe(22);
+    expect(await storedGoal(23)).toBe(23);
   });
 
   it('keeps the planned length it was given instead of the goal', async () => {
@@ -160,18 +161,18 @@ describe('Settings (e2e)', () => {
   it('rejects an out-of-bounds bell interval with 400 and stores nothing', async () => {
     const tooShort = await putSettings(ownerToken, {
       goalMinutes: 30,
-      bells: { ...BELLS_OFF, intervalSec: 60 },
+      bells: { ...BELLS_OFF, intervalSec: 59 },
     });
     const tooLong = await putSettings(ownerToken, {
       goalMinutes: 30,
-      bells: { ...BELLS_OFF, intervalSec: 10_800 },
+      bells: { ...BELLS_OFF, intervalSec: 1450 * 60 },
     });
 
     expect([tooShort.status, tooLong.status]).toEqual([400, 400]);
     expect(await storedRows()).toEqual([]);
   });
 
-  it('rejects an interval off the ten-minute grid with 400', async () => {
+  it('rejects an interval off the whole-minute grid with 400', async () => {
     const response = await putSettings(ownerToken, {
       goalMinutes: 30,
       bells: { ...BELLS_OFF, intervalSec: 601 },

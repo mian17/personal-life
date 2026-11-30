@@ -5,19 +5,20 @@ import { GrantsService } from '../src/grants/grants.service.js';
 import { OriginGrant } from '../src/grants/origin-grant.entity.js';
 
 /**
- * The grant lookup contract: the triple `(ownerSub, clientId, direction)` resolves
- * to the one `originService` that user granted that producer app **for that
- * capability**, and a triple with no row resolves to nothing at all — the caller's
- * cue to answer 403 rather than write somewhere unintended.
+ * The grant lookup contract: `(ownerSub, clientId, direction, originService)` is the
+ * key, and a write lookup answers only for the origin it was asked about — a key with
+ * no row is not granted anything, which is the caller's cue to answer 403 rather than
+ * write somewhere unintended.
  *
  * A grant is per owner, so the same client id granted by two users is two rows: the
  * lookup must never answer one user's grant to another user's request.
  *
- * The last block is the load-bearing one. The BFF presents one `client_id` (`app`)
- * for every app it proxies, so meals and focus hold rows for the identical
- * `(ownerSub, clientId)` pair — which is why `direction` is in the primary key. With
- * a two-column key the focus read grant overwrites the meals write grant and meals
- * silently stops being able to write.
+ * The last two blocks are the load-bearing ones. The BFF presents one `client_id`
+ * (`app`) for every app it proxies, so meals and focus hold rows for the identical
+ * `(ownerSub, clientId)` pair — which is why `direction` is in the primary key — and a
+ * user who enables both meals and meditation holds two **write** rows for that same
+ * pair, which is why `originService` is in the key too. With a three-column key
+ * enabling meditation rewrote the meals row and a `meal:breakfast` tick answered 404.
  */
 
 const ownerA = 'user-a';
@@ -26,7 +27,7 @@ const producerA = 'producer-a';
 const appClient = 'app';
 const grantedAt = new Date('2026-01-01T00:00:00.000Z');
 
-type Where = { ownerSub?: string; clientId?: string; direction?: string };
+type Where = { ownerSub?: string; clientId?: string; direction?: string; originService?: string };
 
 /** A write grant row, the shape every row predating the direction column has. */
 const writeGrant = (ownerSub: string, clientId: string, originService: string): OriginGrant =>
@@ -63,7 +64,8 @@ function serviceWithGrants(rows: OriginGrant[]): GrantsService {
   const matches = (row: OriginGrant, where: Where): boolean =>
     row.ownerSub === where.ownerSub &&
     row.clientId === where.clientId &&
-    (where.direction === undefined || row.direction === where.direction);
+    (where.direction === undefined || row.direction === where.direction) &&
+    (where.originService === undefined || row.originService === where.originService);
   const originGrants = {
     findOne: jest.fn(async ({ where }: { where: Where }) => {
       const found = rows.find((row) => matches(row, where));
@@ -73,41 +75,63 @@ function serviceWithGrants(rows: OriginGrant[]): GrantsService {
   return new GrantsService(originGrants);
 }
 
-describe('GrantsService.findGrantedOrigin', () => {
-  it('returns the origin the owner granted to the client', async () => {
+describe('GrantsService.hasWriteGrant', () => {
+  it('answers true for the origin the owner granted to the client', async () => {
     const grants = serviceWithGrants([writeGrant(ownerA, producerA, 'meal-service')]);
 
-    await expect(grants.findGrantedOrigin(ownerA, producerA)).resolves.toBe('meal-service');
+    await expect(grants.hasWriteGrant(ownerA, producerA, 'meal-service')).resolves.toBe(true);
   });
 
-  it('answers each owner its own origin when two owners grant the same client', async () => {
+  it('answers each owner its own grant when two owners grant the same client', async () => {
     const grants = serviceWithGrants([
       writeGrant(ownerA, producerA, 'meal-service'),
       writeGrant(ownerB, producerA, 'calendar-service'),
     ]);
 
-    await expect(grants.findGrantedOrigin(ownerA, producerA)).resolves.toBe('meal-service');
-    await expect(grants.findGrantedOrigin(ownerB, producerA)).resolves.toBe('calendar-service');
+    await expect(grants.hasWriteGrant(ownerA, producerA, 'meal-service')).resolves.toBe(true);
+    await expect(grants.hasWriteGrant(ownerB, producerA, 'calendar-service')).resolves.toBe(true);
   });
 
   it("never answers another owner's grant for the same client", async () => {
     const grants = serviceWithGrants([writeGrant(ownerA, producerA, 'meal-service')]);
 
-    await expect(grants.findGrantedOrigin(ownerB, producerA)).resolves.toBeNull();
+    await expect(grants.hasWriteGrant(ownerB, producerA, 'meal-service')).resolves.toBe(false);
   });
 
-  it('returns null for a pair that holds no grant row', async () => {
+  it('answers false for a pair that holds no grant row', async () => {
     const grants = serviceWithGrants([writeGrant(ownerA, producerA, 'meal-service')]);
 
-    await expect(grants.findGrantedOrigin(ownerA, 'producer-b')).resolves.toBeNull();
+    await expect(grants.hasWriteGrant(ownerA, 'producer-b', 'meal-service')).resolves.toBe(false);
   });
 
   it('ignores a read grant: a reader may not write', async () => {
-    // The same pair holding only a read row must resolve to no write origin, or the
+    // The same pair holding only a read row must resolve to no write permission, or the
     // focus app could create todos it was never granted the ability to create.
     const grants = serviceWithGrants([readGrant(ownerA, producerA, 'focus-service', 'all')]);
 
-    await expect(grants.findGrantedOrigin(ownerA, producerA)).resolves.toBeNull();
+    await expect(grants.hasWriteGrant(ownerA, producerA, 'focus-service')).resolves.toBe(false);
+  });
+
+  it('answers true for both origins when one client holds two write grants', async () => {
+    // The production shape since the key change: the BFF's single `app` client writes
+    // for meals and for meditation, and each keeps its own row.
+    const grants = serviceWithGrants([
+      writeGrant(ownerA, appClient, 'meal-service'),
+      writeGrant(ownerA, appClient, 'meditation-service'),
+    ]);
+
+    await expect(grants.hasWriteGrant(ownerA, appClient, 'meal-service')).resolves.toBe(true);
+    await expect(grants.hasWriteGrant(ownerA, appClient, 'meditation-service')).resolves.toBe(true);
+  });
+
+  it('answers false for an origin the client was never granted', async () => {
+    // Holding one write grant says nothing about another origin: naming one it was not
+    // granted is a miss, never a silent fallback to the row it does hold.
+    const grants = serviceWithGrants([writeGrant(ownerA, appClient, 'meal-service')]);
+
+    await expect(grants.hasWriteGrant(ownerA, appClient, 'meditation-service')).resolves.toBe(
+      false,
+    );
   });
 });
 
@@ -130,7 +154,7 @@ describe('GrantsService.findReadGrant', () => {
   });
 });
 
-describe('GrantsService — direction is part of the key', () => {
+describe('GrantsService — the key is (owner, client, direction, origin)', () => {
   it('keeps a write grant and a read grant side by side for one (owner, client) pair', async () => {
     // The BFF presents `app` as the client for every app, so this is exactly the
     // production shape: meals holds write, focus holds read, same owner, same client.
@@ -139,10 +163,22 @@ describe('GrantsService — direction is part of the key', () => {
       readGrant(ownerA, appClient, 'focus-service', 'all'),
     ]);
 
-    await expect(grants.findGrantedOrigin(ownerA, appClient)).resolves.toBe('meal-service');
+    await expect(grants.hasWriteGrant(ownerA, appClient, 'meal-service')).resolves.toBe(true);
     await expect(grants.findReadGrant(ownerA, appClient)).resolves.toEqual({
       originService: 'focus-service',
       scope: 'all',
     });
+  });
+
+  it('keeps two write grants for one client, and granting the second leaves the first', async () => {
+    const rows: OriginGrant[] = [writeGrant(ownerA, appClient, 'meal-service')];
+    const grants = serviceWithGrants(rows);
+    expect(await grants.hasWriteGrant(ownerA, appClient, 'meal-service')).toBe(true);
+    // A different key, so the meals row is untouched and both are found.
+    rows.push(writeGrant(ownerA, appClient, 'meditation-service'));
+
+    await expect(grants.hasWriteGrant(ownerA, appClient, 'meal-service')).resolves.toBe(true);
+    await expect(grants.hasWriteGrant(ownerA, appClient, 'meditation-service')).resolves.toBe(true);
+    expect(rows).toHaveLength(2);
   });
 });

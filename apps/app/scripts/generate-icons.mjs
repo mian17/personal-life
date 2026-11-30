@@ -22,6 +22,7 @@ const ICONS = [
   { file: 'icon-meals.png', color: '#ff9500', icon: 'utensils' },
   { file: 'icon-feedback.png', color: '#af52de', icon: 'message-square-text' },
   { file: 'icon-pomodoro.png', color: '#ff3b30', icon: 'hourglass' },
+  { file: 'icon-meditation.png', color: '#465a70', icon: 'brain' },
 ];
 
 const publicDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'public');

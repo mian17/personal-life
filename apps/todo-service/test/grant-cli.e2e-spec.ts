@@ -49,7 +49,7 @@ function rows(dbPath: string): GrantRow[] {
     return db
       .prepare(
         'SELECT "ownerSub", "clientId", "originService" FROM "origin_grant" ' +
-          'ORDER BY "ownerSub", "clientId"',
+          'ORDER BY "ownerSub", "clientId", "originService"',
       )
       .all() as GrantRow[];
   } finally {
@@ -81,11 +81,12 @@ afterAll(() => {
 
 describe('grant-origin CLI', () => {
   it('creates a grant, then updates it in place on a re-run', () => {
+    // The same origin twice is the same key, so the second run refreshes one row.
     const dbPath = emptyDb();
-    const args = ['--owner', 'user-a', '--client', 'producer-a'];
+    const args = ['--owner', 'user-a', '--client', 'producer-a', '--origin', 'meal-service'];
 
-    const created = capture(() => main([...args, '--origin', 'meal-service', '--db', dbPath]));
-    const updated = capture(() => main([...args, '--origin', 'calendar-service', '--db', dbPath]));
+    const created = capture(() => main([...args, '--db', dbPath]));
+    const updated = capture(() => main([...args, '--db', dbPath]));
 
     expect(created.code).toBe(0);
     expect(created.out).toEqual(['created user-a producer-a']);
@@ -95,8 +96,24 @@ describe('grant-origin CLI', () => {
     expect(stored[0]).toEqual({
       ownerSub: 'user-a',
       clientId: 'producer-a',
-      originService: 'calendar-service',
+      originService: 'meal-service',
     });
+  });
+
+  it('adds a second row for a second origin of the same client, never replacing the first', () => {
+    // One client writes for every producer the user enabled: meals and meditation are
+    // two grants, and the second must not evict the first.
+    const dbPath = emptyDb();
+    const args = ['--owner', 'user-a', '--client', 'producer-a'];
+
+    capture(() => main([...args, '--origin', 'meal-service', '--db', dbPath]));
+    const second = capture(() => main([...args, '--origin', 'meditation-service', '--db', dbPath]));
+
+    expect(second.out).toEqual(['created user-a producer-a']);
+    expect(rows(dbPath).map((row) => row.originService)).toEqual([
+      'meal-service',
+      'meditation-service',
+    ]);
   });
 
   it('lists the rows it wrote as `ownerSub clientId originService grantedAt direction`', () => {

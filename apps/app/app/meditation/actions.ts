@@ -8,6 +8,7 @@ import {
   type SittingOutcome,
 } from '@/lib/meditation-api';
 import { cappedMinutes, minuteUnit, type BellChoice } from '@/lib/meditation-clock';
+import { kickPendingTodos } from '@/lib/outbox-relay';
 import { getToday } from '@/lib/today';
 
 /**
@@ -50,6 +51,10 @@ async function sendReport(report: SittingReport, outcome: SittingOutcome): Promi
     minutes: cappedMinutes(report.elapsedSeconds, report.plannedMinutes),
     outcome,
   });
+  // The sitting may have reached the day's goal, which is the moment meditation-service
+  // wants the task ticked. Best-effort, after the write: the sitting is recorded either
+  // way, and the drain must never fail the action that reported it.
+  kickPendingTodos();
   revalidatePath('/meditation');
 }
 
@@ -61,15 +66,18 @@ interface RecordedSittingLog {
 }
 
 /**
- * The one line `next dev`'s console carries per recorded sitting — what Task 9's manual check
- * reads back, and the only place the minutes are visible before Task 10 adds the log screen.
+ * The one line a recorded sitting leaves — what Task 9's manual check reads back, and the only
+ * place the minutes are visible before Task 10 adds the log screen. The line is debug-level and
+ * skipped in production: it only prints when someone raises the console level outside a
+ * production run, so customer activity never reaches the production log.
  *
  * The minutes are `cappedMinutes`, the same rule the stop dialog shows, so the log cannot
  * disagree with the number the sitter just confirmed. Logged after the write: this is the row
  * that landed, not the report that was sent.
  */
 function announceRecordedSitting({ day, minutes, outcome }: RecordedSittingLog): void {
-  console.log(`meditation: recorded ${minutes} ${minuteUnit(minutes)} (${outcome}) for ${day}`);
+  if (process.env.NODE_ENV === 'production') return;
+  console.debug(`meditation: recorded ${minutes} ${minuteUnit(minutes)} (${outcome}) for ${day}`);
 }
 
 /**

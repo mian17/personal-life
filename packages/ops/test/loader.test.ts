@@ -7,11 +7,29 @@
  * Base resolution is per call, so `apiBaseFor` is driven here without opening a socket.
  * No test contacts a real service.
  */
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { apiBaseFor, loadService } from '../src/cli/run.js';
 
 /** The conformance suite's external module, loaded by absolute path exactly as the SDK suite loads it. */
 const EXTERNAL_SERVICE_MODULE = 'test/support/service-module.ts';
+
+const loaderPath = join(__dirname, '..', 'src', 'cli', 'run.ts');
+
+/** The loader's declaration of the services a bare name selects; its list is the message's only source. */
+const SERVICE_NAMES_DECLARATION = /const IN_PACKAGE_SERVICE_NAMES = \[([\s\S]*?)\] as const;/;
+
+/**
+ * The known-service suffix the unknown-service message must end with, read from the
+ * declaration that produces it, so a new service never edits this suite.
+ */
+function knownServiceSuffix(): string {
+  const declaration = SERVICE_NAMES_DECLARATION.exec(readFileSync(loaderPath, 'utf8'));
+  if (declaration === null) {
+    throw new Error(`${loaderPath} declares no IN_PACKAGE_SERVICE_NAMES list to derive from`);
+  }
+  return [...declaration[1].matchAll(/'([^']+)'/g)].map(([, name]) => name).join(', ');
+}
 
 /** A module file this suite loads as an external module, by the same absolute-path route. */
 function externalModulePath(moduleName: string): string {
@@ -44,9 +62,9 @@ describe('loadService', () => {
       );
     });
 
-    it('lists all six services it does know when the name is unknown', async () => {
+    it('lists every service it knows when the name is unknown', async () => {
       await expect(loadService({ LIFE_OPS_SERVICE: 'unknown-svc' })).rejects.toThrow(
-        /known services: notes, todo, meal, tags, focus, feedback/,
+        new RegExp(`known services: ${knownServiceSuffix()}$`),
       );
     });
   });
@@ -83,7 +101,7 @@ describe('loadService', () => {
 
     it('names an unknown entry and still lists every known service', async () => {
       await expect(loadService({ LIFE_OPS_SERVICE: 'notes,unknown-svc' })).rejects.toThrow(
-        /unknown service unknown-svc; known services: notes, todo, meal, tags, focus, feedback/,
+        new RegExp(`unknown service unknown-svc; known services: ${knownServiceSuffix()}$`),
       );
     });
 

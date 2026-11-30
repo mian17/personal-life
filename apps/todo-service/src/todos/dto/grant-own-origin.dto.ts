@@ -2,6 +2,7 @@ import { IsIn, IsString } from 'class-validator';
 import {
   FOCUS_TODO_DISCLOSURE,
   MEAL_TODO_DISCLOSURE,
+  MEDITATION_TODO_DISCLOSURE,
   type GrantDirection,
   type GrantScope,
 } from '@life/service-kit';
@@ -16,11 +17,19 @@ import {
  * widening it is a deliberate edit here rather than a request the service happens
  * to accept.
  *
+ * Two writers and one reader: meals and meditation both create and tick their own
+ * daily tasks, focus only looks. Each name here has an entry in both tables below,
+ * and a name without one is a compile error rather than a route nobody can use.
+ *
  * The grantee is not on this list and cannot be: it is the verified `client_id` of
  * the caller's own token, so a self-service grant can only ever name the client
  * that is actually asking.
  */
-export const SELF_SERVICE_ORIGINS = ['meal-service', 'focus-service'] as const;
+export const SELF_SERVICE_ORIGINS = [
+  'meal-service',
+  'focus-service',
+  'meditation-service',
+] as const;
 
 /** One origin a user may grant themselves. */
 export type SelfServiceOrigin = (typeof SELF_SERVICE_ORIGINS)[number];
@@ -34,15 +43,17 @@ export type SelfServiceOrigin = (typeof SELF_SERVICE_ORIGINS)[number];
  * narrower, which is the escalation hole this route already closed once for
  * `clientId`; so neither has a field on the DTO and the global
  * `forbidNonWhitelisted` pipe refuses them. The origin names the capability:
- * `meal-service` writes (`write`, no scope — a write grant is scoped by its
- * origin), `focus-service` reads every open task (`read`/`all`) because a focus
- * session is started from the whole list, not from one producer's rows.
+ * `meal-service` writes (`write`, no scope — a write grant is scoped by its origin),
+ * `meditation-service` writes the same way (one daily task it creates and ticks), and
+ * `focus-service` reads every open task (`read`/`all`) because a focus session is
+ * started from the whole list, not from one producer's rows.
  */
 export const SELF_SERVICE_GRANT: Record<
   SelfServiceOrigin,
   { direction: GrantDirection; scope: GrantScope | null }
 > = {
   'meal-service': { direction: 'write', scope: null },
+  'meditation-service': { direction: 'write', scope: null },
   'focus-service': { direction: 'read', scope: 'all' },
 };
 
@@ -56,6 +67,7 @@ export const SELF_SERVICE_GRANT: Record<
 export const SELF_SERVICE_DISCLOSURE: Record<SelfServiceOrigin, string> = {
   'meal-service': MEAL_TODO_DISCLOSURE,
   'focus-service': FOCUS_TODO_DISCLOSURE,
+  'meditation-service': MEDITATION_TODO_DISCLOSURE,
 };
 
 /**

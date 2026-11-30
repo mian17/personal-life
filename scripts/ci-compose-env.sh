@@ -61,7 +61,7 @@ DEST="$ROOT/.env"
 # also protects a developer's real `.env` from being overwritten by a CI-shaped
 # one. Ceiling: a hand-made `.env` is trusted as-is, so a variable missing there
 # surfaces as a compose boot failure, not as a warning here.
-if [ -f "$DEST" ]; then
+if [[ -f "$DEST" ]]; then
   echo "keeping existing $DEST (not regenerated)" >&2
   echo "$DEST"
   exit 0

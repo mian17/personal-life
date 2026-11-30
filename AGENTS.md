@@ -236,6 +236,46 @@ improvised at implementation time.
   `docs/specs/SPEC-notes-at-rest.md`. This cache contract is one half of that at-rest
   contract.
 
+### Rule 5 — in development every service's database is `scratch.db`
+
+- Every service's dev database is `data/scratch.db` inside its own workspace, so a
+  dev run leaves one uniformly-named file per service and resetting dev data is one
+  shape rather than a search for which service used which name.
+- The variable stays per-service — `DB_PATH` for note/tags/todo/meal,
+  `FOCUS_DB_PATH` for focus, `MEDITATION_DB_PATH` for meditation. The dev **value**
+  is what is uniform, not the variable name.
+- A service's code default stays its production filename (`focus.db`,
+  `meditation.db`). Only `.env.development` points it at `scratch.db` — never move
+  the production default to `scratch.db`, because the default is the name a
+  deployment writes.
+- `npm run dev:build` must always emit `scratch.db`, never a feature-named database
+  file.
+
+### Rule 6 — a write that enqueues an intent also drains it
+
+- A service write that enqueues an intent (`todos.create`, `todos.complete`,
+  `todos.rename`) owes that intent delivery, and it cannot deliver it itself:
+  `origin_grant` in todo-service is keyed `(ownerSub, clientId)` to the BFF's client
+  id, and `clientCredentials` is disabled in the IdP, so no service holds a
+  credential that could send it.
+- Therefore the **BFF server action that performed the write kicks the drain**
+  (`kickPendingTodos()` in `apps/app/lib/outbox-relay.ts`), after the write resolves
+  and best-effort — a delivery that cannot run yet must never fail a save that
+  already landed — and revalidates the screens the intent changes.
+- A write that enqueues without kicking leaves the intent pending until some unrelated
+  action happens to drain it. The user sees a stale screen — a task still naming the
+  old goal — and the feature looks broken while every test is green, because no test
+  asked who delivers.
+- The counter-example is meals' target save
+  (`apps/app/app/(meals)/meals/target/actions.ts`): it kicks because its rename would
+  otherwise sit pending. Meditation's goal save
+  (`apps/app/app/meditation/settings/daily-goal-form.tsx`) owes the same kick, because
+  the number in the open task's title is the goal the save just wrote.
+- Each producer-aware api module declares its enqueueing writes beside its
+  `*_TODO_PRODUCER` descriptor as a `*_TODO_WRITES` list
+  (`apps/app/lib/meditation-api.ts`, `apps/app/lib/meal-api.ts`). Adding a write that
+  enqueues means adding its name there; rule 9 is what enforces the pairing.
+
 ### Mechanical checks (tech lead runs at every review touching a backend service)
 
 - `grep -rln "getThrough" apps/*/src` → read flows go through the read-through
@@ -248,6 +288,13 @@ improvised at implementation time.
   (`docs/specs/` is gitignored), because the review checks the service against it.
 - No content matching in SQL over encrypted columns — filters run in memory
   post-decrypt (`content-match.ts` pattern).
+- `grep -nE '^[A-Z_]*DB_PATH=' scripts/setup-dev-env.sh` → every value is
+  `data/scratch.db` (arch-check rule 8 fails the run otherwise), while the services'
+  own code defaults still name their production files.
+- `node scripts/arch-check.mjs` → rule 9 is silent: every `'use server'` file that
+  awaits a function its producer module lists in `*_TODO_WRITES` also calls
+  `kickPendingTodos()`. The failure it exists for is the meditation goal save, whose
+  rename sat pending until an unrelated write drained it.
 
 **Delegation plan fields (consumed by the global subagent template):**
 

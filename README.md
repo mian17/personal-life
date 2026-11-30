@@ -131,6 +131,13 @@ tailscale serve --bg --https 8443 http://127.0.0.1:3003
 Then set `IDP_ISSUER=https://<host>.<tailnet>.ts.net:8443` and
 `OIDC_APP_REDIRECT_URI=https://<host>.<tailnet>.ts.net/auth/callback` in `.env`.
 
+In a compose deployment the browser-facing issuer and the address the app dials are
+not the same URL: the browser must see the tailnet URL, while the app container has to
+reach the IdP over the compose network (`http://idp:3003`). `IDP_INTERNAL_ISSUER`
+supplies that second address — the issuer string stays the browser-facing one, and
+only the transport is internal. Compose already defaults it, so it needs setting only
+when the app and the IdP do not share a compose network.
+
 Why port routing rather than a `/idp` path: `oidc-provider` supports an issuer with a
 path prefix, but Tailscale Serve's `--set-path` **strips** the prefix before proxying
 and has a long-standing sub-path routing bug

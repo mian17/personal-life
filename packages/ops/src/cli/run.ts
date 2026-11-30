@@ -268,7 +268,15 @@ function unionService(resolved: ResolvedEntry[]): ServiceModule {
  * ponytail: hand-listed, so a service edits one line here. Add a `src/services`
  * directory read when the list outgrows a screen.
  */
-const IN_PACKAGE_SERVICE_NAMES = ['notes', 'todo', 'meal', 'tags', 'focus', 'feedback'] as const;
+const IN_PACKAGE_SERVICE_NAMES = [
+  'notes',
+  'todo',
+  'meal',
+  'tags',
+  'focus',
+  'feedback',
+  'meditation',
+] as const;
 
 /** A bare name is an in-package service; anything path-like stays a module specifier. */
 function moduleSpecifier(requested: string): string {

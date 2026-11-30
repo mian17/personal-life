@@ -4,17 +4,19 @@ import { Column, Entity, PrimaryColumn, Unique } from 'typeorm';
  * One user allowing one producer app one capability — write one origin, or read
  * their tasks (`SPEC-todo-origin` §9.3, mirroring the `user_keys` shape).
  *
- * A grant is **per owner**: `(ownerSub, clientId, direction)` is the key, so user A
- * granting `meals` says nothing about user B, and the same producer client may hold
- * a different granted origin for each user. Each hub registers this entity in its
- * own database; the table is never central.
+ * A grant is **per owner**: `(ownerSub, clientId, direction, originService)` is the
+ * key, so user A granting `meals` says nothing about user B. Each hub registers this
+ * entity in its own database; the table is never central.
  *
- * `direction` is part of the key, not merely a column, and that is load-bearing:
- * the BFF presents the **same** `client_id` (`app`) for every app it proxies, so
- * meals and focus hold rows for the identical `(ownerSub, clientId)` pair. With a
- * two-column key the focus read grant would overwrite the meals write grant and
- * meals would silently stop being able to write — a regression no existing test
- * would catch (`grants.service.test.ts` grants both and asserts two rows).
+ * `direction` and `originService` are both part of the key, not merely columns, and
+ * that is load-bearing twice over. The BFF presents the **same** `client_id` (`app`)
+ * for every app it proxies, so every producer holds rows for the identical
+ * `(ownerSub, clientId)` pair — and a user may enable several producers, so the same
+ * pair holds several **write** rows too. With a three-column key the focus read grant
+ * would overwrite the meals write grant, and enabling meditation would overwrite the
+ * meals write grant (the production failure: a `meal:breakfast` tick answered 404
+ * because `originService` had been rewritten to `meditation-service`). One row per
+ * granted origin is what makes the write lookup an exact match rather than a guess.
  *
  * `scope` narrows a **read** grant and is `null` for a write grant, because a write
  * grant is already scoped by `originService`. `'all'` lets the consumer pick from
@@ -43,7 +45,12 @@ import { Column, Entity, PrimaryColumn, Unique } from 'typeorm';
 // The composite primary key IS the uniqueness rule; the named constraint carries
 // the documented name so the DDL and the spec agree (and the CLI's upsert targets
 // exactly one key).
-@Unique('UQ_origin_grant_owner_client_direction', ['ownerSub', 'clientId', 'direction'])
+@Unique('UQ_origin_grant_owner_client_direction_origin', [
+  'ownerSub',
+  'clientId',
+  'direction',
+  'originService',
+])
 export class OriginGrant {
   /** The OIDC `sub` of the user this grant belongs to. */
   @PrimaryColumn({ type: 'text' })
@@ -61,8 +68,12 @@ export class OriginGrant {
   @PrimaryColumn({ type: 'text', default: 'write' })
   direction: GrantDirection;
 
-  /** The origin service name this app's writes are scoped to for this user. */
-  @Column({ type: 'text' })
+  /**
+   * The origin service this grant is scoped to for this user. In the key, so one
+   * client may hold a grant per origin (meals and meditation side by side) and the
+   * lookup can ask for a specific one.
+   */
+  @PrimaryColumn({ type: 'text' })
   originService: string;
 
   /**

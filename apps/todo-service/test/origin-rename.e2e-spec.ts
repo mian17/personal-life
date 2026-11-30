@@ -30,7 +30,7 @@ const PRODUCER_A = 'producer-a';
 const GRANTED_ORIGIN = 'meal-service';
 const APP_USER = 'user-a';
 const OTHER_USER = 'user-b';
-const OTHER_GRANTED_ORIGIN = 'calendar-service';
+const OTHER_GRANTED_ORIGIN = 'meditation-service';
 
 let tokenWithGrant = '';
 
@@ -82,13 +82,21 @@ describe('Origin rename (e2e)', () => {
   });
 
   const server = () => app.getHttpServer();
-  const createWithOrigin = (body: Record<string, unknown>, token = tokenWithGrant) =>
-    auth(request(server()).post('/api/todos/origin'), token).send(body);
+  const createWithOrigin = (
+    body: Record<string, unknown>,
+    token = tokenWithGrant,
+    originService = GRANTED_ORIGIN,
+  ) => auth(request(server()).post('/api/todos/origin'), token).send({ ...body, originService });
   const renameByOrigin = (
     originId: string,
     body: Record<string, unknown>,
     token = tokenWithGrant,
-  ) => auth(request(server()).post(`/api/todos/origin/${originId}/rename`), token).send(body);
+    originService = GRANTED_ORIGIN,
+  ) =>
+    auth(request(server()).post(`/api/todos/origin/${originId}/rename`), token).send({
+      ...body,
+      originService,
+    });
   const rowOf = async (originId: string): Promise<Todo> =>
     dataSource.getRepository(Todo).findOneByOrFail({ originId });
 
@@ -114,7 +122,9 @@ describe('Origin rename (e2e)', () => {
   it('refuses a done task with 409 and leaves its title and version untouched', async () => {
     await createWithOrigin({ title: 'Eat Lunch to reach 2200 kcal', originId: 'r-done-1' });
     // Logging closes a non-repeating task: after this the row is history.
-    await auth(request(server()).post('/api/todos/origin/r-done-1/complete'), tokenWithGrant);
+    await auth(request(server()).post('/api/todos/origin/r-done-1/complete'), tokenWithGrant).send({
+      originService: GRANTED_ORIGIN,
+    });
     const before = await rowOf('r-done-1');
     expect(before.done).toBe(true);
 
@@ -137,8 +147,18 @@ describe('Origin rename (e2e)', () => {
     // A second owner granted the same producer client a different origin: this id
     // exists, but not for them, so the answer must not admit that it exists.
     const otherToken = await harness.sign({ subject: OTHER_USER, clientId: PRODUCER_A });
-    const foreign = await renameByOrigin('r-404-1', { title: 'stolen title' }, otherToken);
-    const missing = await renameByOrigin('r-never-existed', { title: 'stolen title' }, otherToken);
+    const foreign = await renameByOrigin(
+      'r-404-1',
+      { title: 'stolen title' },
+      otherToken,
+      OTHER_GRANTED_ORIGIN,
+    );
+    const missing = await renameByOrigin(
+      'r-never-existed',
+      { title: 'stolen title' },
+      otherToken,
+      OTHER_GRANTED_ORIGIN,
+    );
 
     expect(foreign.status).toBe(404);
     expect(missing.status).toBe(404);
@@ -190,26 +210,40 @@ describe('Origin rename and the cache generation (Contract 2)', () => {
     Number.parseInt(client.store.get(generationKey(SUB)) ?? '0', 10) || 0;
 
   it('bumps once on a rename, and the next read sees the new title', async () => {
-    await h.todos.createWithOrigin(producer(), { title: 'old number', originId: 'c-open-1' });
+    await h.todos.createWithOrigin(producer(), {
+      title: 'old number',
+      originId: 'c-open-1',
+      originService: GRANTED_ORIGIN,
+    });
     // Warm the cached row-set: the read after the rename is the one that has to
     // notice, not a fresh loader call.
     expect((await h.todos.findAll(SUB, {})).todos[0].title).toBe('old number');
     const before = generation();
 
-    await h.todos.renameByOrigin(producer(), 'c-open-1', { title: 'new number' });
+    await h.todos.renameByOrigin(producer(), 'c-open-1', {
+      title: 'new number',
+      originService: GRANTED_ORIGIN,
+    });
 
     expect(generation()).toBe(before + 1);
     expect((await h.todos.findAll(SUB, {})).todos[0].title).toBe('new number');
   });
 
   it('bumps nothing when the todo is done, and the stored title still reads', async () => {
-    await h.todos.createWithOrigin(producer(), { title: 'old number', originId: 'c-done-1' });
+    await h.todos.createWithOrigin(producer(), {
+      title: 'old number',
+      originId: 'c-done-1',
+      originService: GRANTED_ORIGIN,
+    });
     const [open] = (await h.todos.findAll(SUB, {})).todos;
     await h.todos.update(SUB, open.id, { done: true });
     const before = generation();
 
     await expect(
-      h.todos.renameByOrigin(producer(), 'c-done-1', { title: 'new number' }),
+      h.todos.renameByOrigin(producer(), 'c-done-1', {
+        title: 'new number',
+        originService: GRANTED_ORIGIN,
+      }),
     ).rejects.toThrow('cannot rename a completed todo');
 
     expect(generation()).toBe(before);

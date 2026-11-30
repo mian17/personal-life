@@ -3,6 +3,7 @@
 // — `tsc --noEmit` (each workspace's `typecheck` script) owns type correctness,
 // and 860+ type-aware files cost minutes per run for no extra signal.
 import js from '@eslint/js';
+import { defineConfig } from 'eslint/config';
 import tseslint from 'typescript-eslint';
 import react from 'eslint-plugin-react';
 import reactHooks from 'eslint-plugin-react-hooks';
@@ -26,7 +27,7 @@ const nodeFiles = [
   'packages/{shared,cache,crypto,db,nutrition,ops,mcp-gateway,service-kit}/**/*.ts',
 ];
 
-export default tseslint.config(
+export default defineConfig(
   {
     ignores: [
       '**/node_modules/**',
