@@ -5,6 +5,12 @@
  *
  * Fire times are absolute (`offset + n × interval`), never accumulated, so the n-th bowl
  * lands where the arithmetic says no matter how late a frame or a timer arrives.
+ *
+ * Web Audio gives a page no sound until its context has been created or resumed inside a user
+ * gesture, and a context opened at the strike itself is refused — which is why `primeSittingAudio`
+ * runs from the Start tap, while that tap still counts. The device's ringer switch is obeyed too:
+ * a muted phone plays nothing however correct this code is, so a silent sitting is not on its own
+ * proof of a fault here.
  */
 import { MEDITATION_MINUTE_STEP, type BellChoice } from './meditation-clock';
 
@@ -174,8 +180,12 @@ const GONG_RECORDING = '/sounds/gong.mp3';
 
 type Recording = typeof BOWL_RECORDING | typeof GONG_RECORDING;
 
-/** The page's audio context and each recording's decoded buffer, kept for as long as it lives. */
-let pageContext: AudioContext | null | undefined;
+/**
+ * The page's one audio context and each recording's decoded buffer. Kept for the life of the page
+ * and never closed: one visit may sit more than once, and a closed context would need a fresh
+ * gesture before the next gong could sound.
+ */
+let pageContext: AudioContext | null = null;
 const decodedBuffers = new Map<Recording, Promise<AudioBuffer | null>>();
 
 /** The interval bell: one bowl. */
@@ -192,35 +202,52 @@ export function ringGong(): void {
 }
 
 /**
+ * The Start gesture unlocks audio, so the gong at the sitting's end is not a blocked autoplay. It
+ * also decodes both recordings here, because a fetch at ring time could land the gong late.
+ */
+export function primeSittingAudio(): void {
+  if (audioIsUnavailable()) return;
+
+  pageContext ??= openPageContext();
+  if (pageContext === null) return;
+
+  resumePageContext(pageContext);
+  void decodedBuffer(pageContext, BOWL_RECORDING);
+  void decodedBuffer(pageContext, GONG_RECORDING);
+}
+
+/**
  * Starts one strike and returns at once. The first strike of a recording fetches and decodes it;
  * every later strike reuses the decoded buffer. A browser without Web Audio, or a fetch or decode
  * that fails, is silence the sitting never hears about.
  */
 async function playRecording(recording: Recording): Promise<void> {
-  const context = pageAudioContext();
-  if (context === null) return;
+  if (audioIsUnavailable()) return;
 
-  const buffer = await decodedBuffer(context, recording);
+  pageContext ??= openPageContext();
+  if (pageContext === null) return;
+
+  const buffer = await decodedBuffer(pageContext, recording);
   if (buffer === null) return;
 
   try {
-    strike(context, buffer);
+    strike(pageContext, buffer);
   } catch {
     return;
   }
 }
 
-/** The page's one audio context, opened on the first strike and kept until the page goes. */
-function pageAudioContext(): AudioContext | null {
-  if (pageContext !== undefined) return pageContext;
-
+function openPageContext(): AudioContext | null {
   try {
-    pageContext = new AudioContext();
+    return new AudioContext();
   } catch {
-    pageContext = null;
+    return null;
   }
+}
 
-  return pageContext;
+/** A browser without Web Audio simply has no bell; no caller hears about it. */
+function audioIsUnavailable(): boolean {
+  return typeof window === 'undefined' || typeof AudioContext === 'undefined';
 }
 
 /** Each recording decoded once: a one-minute interval never refetches a 296 KB bowl. */
@@ -252,7 +279,7 @@ async function decodeRecording(
 
 /** One strike is its own source node, so a bowl still ringing is never cut by the next strike. */
 function strike(context: AudioContext, buffer: AudioBuffer): void {
-  if (context.state === 'suspended') void context.resume().catch(() => undefined);
+  resumePageContext(context);
 
   const source = context.createBufferSource();
   const gain = context.createGain();
@@ -260,6 +287,19 @@ function strike(context: AudioContext, buffer: AudioBuffer): void {
   source.connect(gain);
   gain.connect(context.destination);
   source.start();
+}
+
+/**
+ * Brings the page's context back to running, and says so when the browser refuses. Pomodoro resumes
+ * with no handling at all; here the warn is deliberate, because an un-resumable context was
+ * misdiagnosed as a missing recording and then as a muted device.
+ */
+function resumePageContext(context: AudioContext): void {
+  if (context.state === 'running') return;
+
+  void context.resume().catch(() => {
+    console.warn('The audio context could not be resumed, so a bell may be silent.');
+  });
 }
 
 /** One field's part, on whole numbers inside its own bound: a typed 90 is its 59, not a roll-over. */

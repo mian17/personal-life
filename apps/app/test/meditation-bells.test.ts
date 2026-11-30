@@ -1,4 +1,6 @@
 /**
+ * @jest-environment jsdom
+ *
  * The bells: the fire times a schedule yields, the sheet's own offset and interval arithmetic,
  * the summary line it derives, and the player that rings a bowl at exactly those times — and the
  * gong a sitting rings as it ends.
@@ -299,6 +301,73 @@ describe('ringGong', () => {
   });
 });
 
+describe('primeSittingAudio', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+    delete (globalThis as { AudioContext?: unknown }).AudioContext;
+    delete (globalThis as { fetch?: unknown }).fetch;
+    jest.restoreAllMocks();
+  });
+
+  /** A context the browser has not started yet, which is what iOS hands a page before a gesture. */
+  const SUSPENDED = { state: 'suspended' } as const;
+
+  it('creates the context and resumes it while suspended', async () => {
+    const audio = recordStrikes(SUSPENDED);
+    const bells = loadBells();
+
+    bells.primeSittingAudio();
+    await settle();
+
+    expect(audio.contextCount).toBe(1);
+    expect(audio.resumed).toBe(1);
+  });
+
+  it('leaves a running context alone', async () => {
+    const audio = recordStrikes();
+    const bells = loadBells();
+
+    bells.primeSittingAudio();
+    await settle();
+
+    expect(audio.resumed).toBe(0);
+  });
+
+  it('asks for both recordings once each, so neither is fetched at its strike', async () => {
+    const audio = recordStrikes();
+    const bells = loadBells();
+
+    bells.primeSittingAudio();
+    await settle();
+    bells.primeSittingAudio();
+    await settle();
+
+    expect(audio.requested).toEqual(['/sounds/bowl.mp3', '/sounds/gong.mp3']);
+    expect(audio.decoded).toBe(2);
+  });
+
+  /** The failure that made silent sittings invisible: a refusal must leave a trace, never a throw. */
+  it('warns instead of throwing when the browser refuses to resume', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    recordStrikes({ ...SUSPENDED, resumeRejects: true });
+    const bells = loadBells();
+
+    expect(() => bells.primeSittingAudio()).not.toThrow();
+    await settle();
+
+    expect(warn).toHaveBeenCalledWith(
+      'The audio context could not be resumed, so a bell may be silent.',
+    );
+  });
+
+  it('is a no-op, not a throw, without Web Audio', () => {
+    delete (globalThis as { AudioContext?: unknown }).AudioContext;
+    const bells = loadBells();
+
+    expect(() => bells.primeSittingAudio()).not.toThrow();
+  });
+});
+
 /**
  * A fresh copy of the module, so each case gets a page with no context and no decoded recording:
  * both are kept for the life of a real page, which is exactly what a test must start without.
@@ -320,12 +389,13 @@ async function settle(): Promise<void> {
  * A stub Web Audio and `fetch` that record every recording asked for and every strike played:
  * jsdom has neither, and real playback is not a test's business.
  */
-function recordStrikes(): {
+function recordStrikes(starts?: { state: string; resumeRejects?: boolean }): {
   strikes: number;
   stopped: number;
   decoded: number;
   contextCount: number;
   closedCount: number;
+  resumed: number;
   requested: string[];
 } {
   jest.useFakeTimers();
@@ -336,6 +406,7 @@ function recordStrikes(): {
     decoded: 0,
     contextCount: 0,
     closedCount: 0,
+    resumed: 0,
     requested: [] as string[],
   };
 
@@ -356,11 +427,12 @@ function recordStrikes(): {
   }
 
   class RecordingAudioContext {
-    state = 'running';
+    state: string;
     destination = {};
 
     constructor() {
       audio.contextCount += 1;
+      this.state = starts?.state ?? 'running';
     }
 
     createBufferSource(): RecordingBufferSource {
@@ -377,6 +449,8 @@ function recordStrikes(): {
     }
 
     resume(): Promise<void> {
+      audio.resumed += 1;
+      if (starts?.resumeRejects === true) return Promise.reject(new Error('refused'));
       return Promise.resolve();
     }
 
