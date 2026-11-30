@@ -1,4 +1,5 @@
 import 'server-only';
+import { after } from 'next/server';
 import { ApiError } from './api-error';
 import { callService } from './client';
 import { MEAL_TODO_PRODUCER } from './meal-api';
@@ -138,14 +139,39 @@ export async function deliverPendingTodos(): Promise<DrainResult> {
  * Fire-and-forget the drain from a page action that has already saved the user's write.
  *
  * The write that matters is done; delivery is best-effort, so the page does not wait on
- * it. `next/server`'s `after()` is not used anywhere in this repo, so this is a bare
- * unawaited call with a catch: a rejection must never surface as an unhandled one in
- * the request that logged the meal or recorded the sitting.
+ * it. But "not awaited" is not "safe to abandon": a bare unawaited call loses its
+ * request context the moment the action redirects, because `redirect()` throws Next's
+ * control-flow error, the action returns, and the in-flight fetches die with the
+ * request. That is how eleven `todos.complete` rows sat pending while every
+ * `todos.create` row — kicked from a request that stayed alive — was published.
+ *
+ * `next/server`'s `after()` keeps the drain alive past the response: it schedules the
+ * task to run once the response is sent, still inside the request's lifetime, so a
+ * redirect or a revalidate can no longer cut it short.
+ *
+ * `after()` throws outside a request scope — a unit test, a script, a module import —
+ * so that one case falls back to the plain unawaited call: a caller with no request to
+ * keep alive still drains, and no call site has to know which kind it is.
  */
 export function kickPendingTodos(): void {
-  void deliverPendingTodos().catch((error: unknown) => {
+  try {
+    after(drainPendingTodos);
+  } catch {
+    void drainPendingTodos();
+  }
+}
+
+/**
+ * One drain, with its rejection turned into a warn line. Nothing here throws into the
+ * caller: the meal was logged, the sitting was recorded, and a drain that fails inside
+ * `after()` is a log entry rather than an unhandled rejection.
+ */
+async function drainPendingTodos(): Promise<void> {
+  try {
+    await deliverPendingTodos();
+  } catch (error) {
     console.warn(`todo outbox relay: drain failed: ${reasonOf(error)}`);
-  });
+  }
 }
 
 /** One producer's queue, drained and reported: rows closed, and rows still owed. */
