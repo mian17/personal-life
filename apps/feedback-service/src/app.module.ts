@@ -6,13 +6,10 @@ import { FeedbackCursor } from './feedback/feedback-cursor.entity.js';
 import { EventModule } from './event/event.module.js';
 import { FeedbackModule } from './feedback/feedback.module.js';
 import { AuditEntry, AuditModule, HealthModule, KeysModule, UserKeys } from '@life/service-kit';
-import { MASTER_KEY_ENV } from './service-config.js';
+import { MASTER_KEY_ENV, databaseUrl } from './service-config.js';
 
 /** Fail closed: no Postgres URL, no boot (`SPEC-feedback-service` Security). */
-const dbUrl = process.env.FEEDBACK_DB_URL?.trim();
-if (!dbUrl) {
-  throw new Error('FEEDBACK_DB_URL is not set');
-}
+const dbUrl = databaseUrl();
 
 @Module({
   imports: [

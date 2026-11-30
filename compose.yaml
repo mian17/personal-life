@@ -3,7 +3,6 @@ services:
     build:
       context: .
       dockerfile: apps/note-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3001'
@@ -49,7 +48,6 @@ services:
     build:
       context: .
       dockerfile: apps/tags-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3004'
@@ -61,6 +59,10 @@ services:
       # Content-encryption master key (own custody, MAP M3). Fail-fast here;
       # the service also refuses to boot without it.
       TAGS_MASTER_KEY: ${TAGS_MASTER_KEY:?TAGS_MASTER_KEY is required (openssl rand -base64 32)}
+      # `NOTE_MASTER_KEY` is deliberately absent, although the service's source
+      # reads it: only the tags import CLI does, and that runs on the host with the
+      # note DB in reach — this container mounts its own data directory and nothing
+      # else (`apps/tags-service/src/tags/import.ts`).
       REDIS_URL: redis://redis-tags:6379
     volumes:
       - ./apps/tags-service/data:/data
@@ -87,7 +89,6 @@ services:
     build:
       context: .
       dockerfile: apps/todo-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3005'
@@ -131,15 +132,24 @@ services:
     build:
       context: .
       dockerfile: apps/feedback-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3008'
       HOST: 0.0.0.0
-      # Postgres + RabbitMQ (feedback-infra). Compose injects the connection
-      # strings over the internal network; .env keeps only the passwords.
-      FEEDBACK_DB_URL: postgresql://feedback:${FEEDBACK_DB_PASSWORD}@postgres-feedback:5432/feedback
-      RABBITMQ_URL: amqp://feedback:${FEEDBACK_RABBITMQ_PASSWORD}@rabbitmq-feedback:5672
+      # Postgres + RabbitMQ (feedback-infra). The parts travel over the internal
+      # network and the service builds the URL (`service-config.ts`): a password
+      # embedded in a connection string is one value the environment exposes, that
+      # a driver prints when a connect fails, and that `ps` can show on a bad
+      # argument. The passwords are therefore their own variables.
+      FEEDBACK_DB_HOST: postgres-feedback
+      FEEDBACK_DB_PORT: '5432'
+      FEEDBACK_DB_NAME: feedback
+      FEEDBACK_DB_USER: feedback
+      FEEDBACK_DB_PASSWORD: ${FEEDBACK_DB_PASSWORD:?FEEDBACK_DB_PASSWORD is required}
+      FEEDBACK_RABBITMQ_HOST: rabbitmq-feedback
+      FEEDBACK_RABBITMQ_PORT: '5672'
+      FEEDBACK_RABBITMQ_USER: ${FEEDBACK_RABBITMQ_USER:-feedback}
+      FEEDBACK_RABBITMQ_PASSWORD: ${FEEDBACK_RABBITMQ_PASSWORD:?FEEDBACK_RABBITMQ_PASSWORD is required}
       # JWT-only auth, same offline-JWKS pattern as note/tags/todo: `iss` must
       # equal the IdP's browser-facing issuer, while the JWKS is fetched over the
       # internal compose network.
@@ -178,7 +188,6 @@ services:
     build:
       context: .
       dockerfile: apps/meal-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3106'
@@ -196,6 +205,11 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-}
       GEMINI_API_BASE: ${GEMINI_API_BASE:-}
+      # USDA FoodData Central (SPEC-usda-source). Both are optional: unset leaves
+      # the USDA vector absent and the service still boots, the same shape as the
+      # Gemini pair above.
+      USDA_API_KEY: ${USDA_API_KEY:-}
+      USDA_API_BASE: ${USDA_API_BASE:-}
       # todo-service base URL: the origin-grant call and the outbox delivery leg
       # both read this one knob. No code fallback on purpose (see
       # meal-todo.controller.ts `todosBaseUrl`), so a deployment that omits it
@@ -228,7 +242,6 @@ services:
     build:
       context: .
       dockerfile: apps/focus-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3107'
@@ -276,7 +289,6 @@ services:
     build:
       context: .
       dockerfile: apps/meditation-service/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3109'
@@ -324,7 +336,6 @@ services:
     build:
       context: .
       dockerfile: apps/idp/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3003'
@@ -333,7 +344,6 @@ services:
       # Browser-reachable issuer (set in .env): the public Tailscale Serve URL.
       # The app and IdP must be same-site for SameSite=Lax cookies/logout.
       IDP_ISSUER: ${IDP_ISSUER:-}
-      OIDC_APP_CLIENT_ID: ${OIDC_APP_CLIENT_ID:-app}
       # Required in production; the IdP validates at boot and fails loudly
       # (no placeholder fallback) so a missing value is caught immediately.
       OIDC_APP_CLIENT_SECRET: ${OIDC_APP_CLIENT_SECRET:-}
@@ -351,6 +361,10 @@ services:
       # Every registered resource maps to the shared ecosystem audience; each
       # service verifies `life-api` via its own *_SERVICE_AUDIENCE knob.
       OIDC_AUDIENCE_MAP: ${OIDC_AUDIENCE_MAP:-https://note-service=life-api,https://tags-service=life-api,https://todo-service=life-api,https://meal-service=life-api}
+      # Forwarded headers are believed only when this says a proxy set them. The
+      # BFF reads the same flag, which is what keeps the IdP's `Secure`-cookie
+      # decision and the app's gate agreeing on the URL the browser used.
+      TRUST_PROXY: ${TRUST_PROXY:-}
       # Per-service read-through cache (fail-open). Injected here; .env unchanged.
       REDIS_URL: redis://redis-idp:6379
     ports:
@@ -382,7 +396,6 @@ services:
     build:
       context: .
       dockerfile: apps/app/Dockerfile
-    env_file: .env
     environment:
       NODE_ENV: production
       PORT: '3002'
@@ -418,6 +431,18 @@ services:
       # Must byte-match OIDC_APP_REDIRECT_URIS registered on the IdP.
       OIDC_APP_REDIRECT_URI: ${OIDC_APP_REDIRECT_URI:-}
       OIDC_APP_RESOURCE: ${OIDC_APP_RESOURCE:-https://note-service}
+      # The ACCESS gate's owner, and whether forwarded headers may be believed at
+      # all. Both fail closed: an empty `OWNER_LOGIN` refuses every request, and an
+      # unset `TRUST_PROXY` means `x-forwarded-host` and `tailscale-user-login` are
+      # ignored instead of trusted.
+      #
+      # Rate limiting does not wait for that flag. `/auth/*` buckets are keyed on
+      # the `x-forwarded-for` this stack's proxy writes, so a flood spends its own
+      # allowance and never the owner's — and a forged value only buys the forger a
+      # bucket. Port 3002 is published on host loopback, so the proxy is the only
+      # way in and the only writer of that header.
+      OWNER_LOGIN: ${OWNER_LOGIN:-}
+      TRUST_PROXY: ${TRUST_PROXY:-}
       # Session store + cross-replica refresh lock (fail-closed). Injected here;
       # .env unchanged. AOF + named volume so sessions survive restarts.
       REDIS_URL: redis://redis-app:6379

@@ -4,10 +4,14 @@ import { Injectable, Logger } from '@nestjs/common';
 // supportedContentEncodings }`, so `webpush.setVapidDetails` was `undefined` and the
 // service crashed at boot whenever VAPID keys were set.
 import webpush from 'web-push';
+import { checkPushEndpoint } from '../push/push-endpoint-policy.js';
 import { PushService } from '../push/push.service.js';
 
 /** DI token for the injectable push sender; a test fake overrides it. */
 export const REMINDER_PUSH_SENDER = Symbol('REMINDER_PUSH_SENDER');
+
+/** The status meaning "this subscription can never be delivered to again". */
+const SUBSCRIPTION_GONE = 404;
 
 /** Env vars carrying the VAPID application-server credentials (spec D9). */
 export const VAPID_PUBLIC_KEY_ENV = 'TODO_VAPID_PUBLIC_KEY';
@@ -44,6 +48,11 @@ export interface PushSender {
  *
  * Never throws: a push-service error surfaces its HTTP status (`0` = unknown
  * transport failure) so one bad subscription can never abort the sweep.
+ *
+ * Every endpoint is re-checked against the push-endpoint policy before the POST.
+ * The DTO refuses non-conforming endpoints on the way in, but a row stored
+ * before the policy existed is still in the table, and POSTing to it is exactly
+ * the blind SSRF (F-07) the policy exists to stop.
  */
 @Injectable()
 export class WebPushSender implements PushSender {
@@ -70,8 +79,16 @@ export class WebPushSender implements PushSender {
   ): Promise<{ endpoint: string; statusCode: number }> {
     if (!this.configured) return { endpoint, statusCode: 0 };
 
+    // A refused endpoint is undeliverable for good, so it reports the status the
+    // sweep deletes on and its first attempted send is what prunes the row.
+    const verdict = checkPushEndpoint(endpoint);
+    if (!verdict.allowed) {
+      this.logger.warn(`refusing stored push endpoint for sub ${sub}: endpoint ${verdict.reason}`);
+      return { endpoint, statusCode: SUBSCRIPTION_GONE };
+    }
+
     const row = (await this.push.listFor(sub)).find((s) => s.endpoint === endpoint);
-    if (!row) return { endpoint, statusCode: 404 };
+    if (!row) return { endpoint, statusCode: SUBSCRIPTION_GONE };
 
     try {
       const result = await webpush.sendNotification(

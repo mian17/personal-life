@@ -42,11 +42,11 @@ jobs:
     # runner minutes.
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
@@ -117,14 +117,17 @@ jobs:
             echo "Not a pull request run; skipping the changed-file format check."
             exit 0
           fi
-          files=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD \
-            | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|json|css|md|ya?ml)$' || true)
-          if [ -z "$files" ]; then
+          # NUL-separated into an array, so each path reaches prettier as one
+          # argument: a fork's file name cannot pose as a flag, and a name with a
+          # space cannot word-split into two.
+          mapfile -d '' -t files < <(git diff -z --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD \
+            | grep -zE '\.(ts|tsx|js|jsx|mjs|cjs|json|css|md|ya?ml)$' || true)
+          if [ "${#files[@]}" -eq 0 ]; then
             echo "No prettier-owned files changed; nothing to check."
             exit 0
           fi
-          echo "$files"
-          npx prettier --check $files
+          printf '%s\n' "${files[@]}"
+          npx prettier --check "${files[@]}"
 
       - name: Build native dependencies
         run: npm rebuild better-sqlite3 argon2
@@ -140,7 +143,7 @@ jobs:
       # served. A cold key (first run after a lockfile bump) still warns — nothing
       # exists to restore, and pre-creating an empty dir would only hide that.
       - name: Restore Next build cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/app/.next/cache
           key: ${{ runner.os }}-next-${{ hashFiles('package-lock.json') }}-${{ github.sha }}

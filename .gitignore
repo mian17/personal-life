@@ -4,10 +4,12 @@ dist/
 *.tsbuildinfo
 data/
 *.log
-.env
-.env.local
-.env.development
-.env.development.local
+# Environment and credential files; only the two tracked examples are repository content
+.env*
+*.env
+credentials.json
+!.env.example
+!.env.development.example
 .playwright-cli/
 backup/
 *.db
@@ -31,3 +33,5 @@ __pycache__/
 # Coverage reports (local lcov for SonarQube; never committed)
 .coverage/
 .scannerwork/
+# Sonar hook scratch (per-service copies the local hook writes; never committed)
+**/.sonar-hook-scratch/

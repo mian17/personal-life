@@ -1,7 +1,9 @@
 import { decideGate, isPublicPath } from '@/lib/auth/gate';
 
+/** The default input: a request that proved a trusted proxy and carries no headers. */
 const base = {
   pathname: '/',
+  trustForwardedHeaders: true,
   hasForwardedHost: false,
   tailscaleLogin: null,
   ownerLogin: undefined as string | undefined,
@@ -54,6 +56,66 @@ describe('access gate (Tailscale, access-only)', () => {
         hasForwardedHost: true,
         ownerLogin: 'owner@example.com',
         tailscaleLogin: null,
+        hasValidSession: true,
+      }),
+    ).toBe('forbidden');
+  });
+});
+
+describe('header trust (the trusted-proxy flag, default off)', () => {
+  it('does not let a spoofed x-forwarded-host + tailscale-user-login pair past a missing session', () => {
+    // Exactly the pair the finding describes: both headers present, the login
+    // matching `OWNER_LOGIN`, and no session. If this ever answers `next`, header
+    // evidence has become authentication.
+    expect(
+      decideGate({
+        ...base,
+        trustForwardedHeaders: false,
+        hasForwardedHost: true,
+        ownerLogin: 'owner@example.com',
+        tailscaleLogin: 'owner@example.com',
+        hasValidSession: false,
+      }),
+    ).toBe('redirect-login');
+  });
+
+  it('treats them as inert: a mismatched login can no longer forbid the owner', () => {
+    // With the flag off the headers neither grant nor deny — the same request
+    // reaches the same decision whether or not they are present. A gate that
+    // still read `tailscale-user-login` would answer 'forbidden' here.
+    const spoofed = {
+      ...base,
+      trustForwardedHeaders: false,
+      ownerLogin: 'owner@example.com',
+      tailscaleLogin: 'intruder@example.com',
+      hasValidSession: true,
+    };
+    expect(decideGate({ ...spoofed, hasForwardedHost: true })).toBe(
+      decideGate({ ...spoofed, hasForwardedHost: false }),
+    );
+    expect(decideGate({ ...spoofed, hasForwardedHost: true })).toBe('next');
+  });
+
+  it('trusts nothing when the caller omits the flag (the fail-closed default)', () => {
+    // No `trustForwardedHeaders` key at all: same inertness as `false`.
+    expect(
+      decideGate({
+        pathname: '/',
+        hasForwardedHost: true,
+        tailscaleLogin: 'intruder@example.com',
+        ownerLogin: 'owner@example.com',
+        hasValidSession: true,
+      }),
+    ).toBe('next');
+  });
+
+  it('believes them once the flag is set, and then the owner check binds', () => {
+    expect(
+      decideGate({
+        ...base,
+        hasForwardedHost: true,
+        ownerLogin: 'owner@example.com',
+        tailscaleLogin: 'intruder@example.com',
         hasValidSession: true,
       }),
     ).toBe('forbidden');
