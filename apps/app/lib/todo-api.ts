@@ -203,20 +203,30 @@ export function unsubscribePush(endpoint: string): Promise<{ ok: true }> {
 }
 
 /**
- * The origin-create body a producer's intent already is: the ordinary todo fields
- * plus the producer's own `originId`. `originService` is deliberately absent —
- * todo-service takes it from the grant row of the token's `client_id`, so a body
- * that named its own origin would be rejected as an unknown field.
+ * The origin-create body a producer's intent already is: the ordinary todo fields,
+ * the producer's own `originId`, and the origin the caller acts for.
+ *
+ * `originService` names it — a user may hold a write grant per producer, so the
+ * request has to say which one it writes for — and todo-service checks the name
+ * against the grant table of the token's `client_id`, answering `403` for an origin
+ * this user never granted. The value is the caller's own service name, never a pick
+ * from a list: naming another producer's origin is exactly the request that is refused.
  */
 export interface TodoOriginCreateBody {
   title: string;
   originId: string;
+  originService: string;
   dueDate?: string;
   repeat?: TodoRepeat | null;
 }
 
-/** `POST /api/todos/origin/:originId/complete` body — the title refresh and the pin. */
+/**
+ * `POST /api/todos/origin/:originId/complete` body — the origin the tick acts for,
+ * the title refresh and the pin. `originService` is validated the same way a create's
+ * is: the name is sent, the grant table decides.
+ */
 export interface TodoOriginTickBody {
+  originService: string;
   title?: string;
   occurrence?: string;
 }

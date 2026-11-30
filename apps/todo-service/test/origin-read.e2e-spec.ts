@@ -148,7 +148,11 @@ describe('Read grant over HTTP (e2e)', () => {
       scope: null,
       grantedAt: new Date(),
     });
-    const mine = await createWithOrigin({ title: 'mine', originId: 'focus-1' });
+    const mine = await createWithOrigin({
+      title: 'mine',
+      originId: 'focus-1',
+      originService: FOCUS,
+    });
     await create({ title: 'hand-written' });
 
     const response = await readOpen();
@@ -247,7 +251,11 @@ describe('Read grant over HTTP (e2e)', () => {
     expect(stored.find((row) => row.direction === 'write')?.scope).toBeNull();
 
     // And the write capability still works after the second grant.
-    const created = await createWithOrigin({ title: 'meal task', originId: 'meal-1' });
+    const created = await createWithOrigin({
+      title: 'meal task',
+      originId: 'meal-1',
+      originService: MEAL,
+    });
     expect(created.status).toBe(201);
     expect(created.body.originService).toBe(MEAL);
   });
@@ -276,7 +284,11 @@ describe('Read grant over HTTP (e2e)', () => {
     expect(stored.scope).toBeNull();
 
     // And the write path reads it exactly as it always did.
-    const created = await createWithOrigin({ title: 'legacy grant', originId: 'meal-legacy' });
+    const created = await createWithOrigin({
+      title: 'legacy grant',
+      originId: 'meal-legacy',
+      originService: MEAL,
+    });
     expect(created.status).toBe(201);
     expect(created.body.originService).toBe(MEAL);
   });

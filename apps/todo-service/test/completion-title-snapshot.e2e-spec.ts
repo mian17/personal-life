@@ -58,6 +58,7 @@ describe('Completion title snapshot (rename after tick)', () => {
     h.todos.createWithOrigin(producer(), {
       title,
       originId,
+      originService: GRANTED_ORIGIN,
       repeat: 'daily',
       dueDate,
     } as never);
@@ -68,9 +69,12 @@ describe('Completion title snapshot (rename after tick)', () => {
   it('freezes the old title on a done occurrence, and leaves the open occurrence at the new one', async () => {
     await createRepeating('meal:breakfast', OLD_TITLE, '2026-11-13');
     // Tick it: logs the 13th and advances, staying open — a repeating task's shape.
-    await h.todos.completeByOrigin(producer(), 'meal:breakfast', {});
+    await h.todos.completeByOrigin(producer(), 'meal:breakfast', { originService: GRANTED_ORIGIN });
 
-    await h.todos.renameByOrigin(producer(), 'meal:breakfast', { title: NEW_TITLE });
+    await h.todos.renameByOrigin(producer(), 'meal:breakfast', {
+      title: NEW_TITLE,
+      originService: GRANTED_ORIGIN,
+    });
 
     const [live] = (await h.todos.findAll(SUB, {})).todos;
     // The OPEN occurrence names the number that applies now.
@@ -85,8 +89,11 @@ describe('Completion title snapshot (rename after tick)', () => {
 
   it('gives a completion logged AFTER the rename the new title, not the frozen one', async () => {
     await createRepeating('meal:lunch', OLD_TITLE, '2026-11-13');
-    await h.todos.completeByOrigin(producer(), 'meal:lunch', {});
-    await h.todos.renameByOrigin(producer(), 'meal:lunch', { title: NEW_TITLE });
+    await h.todos.completeByOrigin(producer(), 'meal:lunch', { originService: GRANTED_ORIGIN });
+    await h.todos.renameByOrigin(producer(), 'meal:lunch', {
+      title: NEW_TITLE,
+      originService: GRANTED_ORIGIN,
+    });
 
     // The next tick happens at the NEW number, so it must not inherit a snapshot:
     // a NULL snapshot is the correct answer, and the read falls back to the live
@@ -99,7 +106,7 @@ describe('Completion title snapshot (rename after tick)', () => {
     const tickedDay = openBeforeSecondTick.dueDate;
     expect(tickedDay).not.toBe('2026-11-13');
 
-    await h.todos.completeByOrigin(producer(), 'meal:lunch', {});
+    await h.todos.completeByOrigin(producer(), 'meal:lunch', { originService: GRANTED_ORIGIN });
 
     const logged = await completions();
     expect(logged).toHaveLength(2);
@@ -112,8 +119,11 @@ describe('Completion title snapshot (rename after tick)', () => {
 
   it('stores the snapshot as an enc.v1. envelope, never plaintext', async () => {
     await createRepeating('meal:dinner', OLD_TITLE, '2026-11-13');
-    await h.todos.completeByOrigin(producer(), 'meal:dinner', {});
-    await h.todos.renameByOrigin(producer(), 'meal:dinner', { title: NEW_TITLE });
+    await h.todos.completeByOrigin(producer(), 'meal:dinner', { originService: GRANTED_ORIGIN });
+    await h.todos.renameByOrigin(producer(), 'meal:dinner', {
+      title: NEW_TITLE,
+      originService: GRANTED_ORIGIN,
+    });
 
     const [row] = await dataSource.getRepository(TodoCompletion).find();
     expect(row.title).toBeDefined();
@@ -124,13 +134,17 @@ describe('Completion title snapshot (rename after tick)', () => {
 
   it('never overwrites a snapshot a previous rename already froze', async () => {
     await createRepeating('meal:breakfast', OLD_TITLE, '2026-11-13');
-    await h.todos.completeByOrigin(producer(), 'meal:breakfast', {});
-    await h.todos.renameByOrigin(producer(), 'meal:breakfast', { title: NEW_TITLE });
+    await h.todos.completeByOrigin(producer(), 'meal:breakfast', { originService: GRANTED_ORIGIN });
+    await h.todos.renameByOrigin(producer(), 'meal:breakfast', {
+      title: NEW_TITLE,
+      originService: GRANTED_ORIGIN,
+    });
     const frozen = (await dataSource.getRepository(TodoCompletion).find())[0].title;
 
     // A second target change must leave the history it already froze alone.
     await h.todos.renameByOrigin(producer(), 'meal:breakfast', {
       title: 'Eat Breakfast to reach 2600 kcal',
+      originService: GRANTED_ORIGIN,
     });
 
     expect((await dataSource.getRepository(TodoCompletion).find())[0].title).toBe(frozen);
