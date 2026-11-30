@@ -2,6 +2,11 @@ jest.mock('@/lib/client', () => ({ callService: jest.fn() }));
 jest.mock('@/lib/auth/require-session', () => ({
   requireSession: jest.fn(async () => ({ accessToken: mockSessionToken })),
 }));
+// `after()` is the seam between "a kick" and "a drain that outlives the response", so a
+// case states which side of it it is testing: no implementation means no request scope,
+// which is exactly what the real one throws on.
+const mockAfter = jest.fn();
+jest.mock('next/server', () => ({ after: (task: () => unknown) => mockAfter(task) }));
 
 import { callService } from '@/lib/client';
 import { ApiError } from '@/lib/api-error';
@@ -167,8 +172,41 @@ async function settleDrain(): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+/**
+ * Put the relay inside a request scope: `after()` takes the task and hands it back to the
+ * case, which runs it the way Next runs it once the response has been sent.
+ */
+function scheduledByAfter(): Array<() => unknown> {
+  const scheduled: Array<() => unknown> = [];
+  mockAfter.mockImplementation((task: () => unknown) => {
+    scheduled.push(task);
+  });
+  return scheduled;
+}
+
+/**
+ * A rejection `reasonOf` cannot print. It is the only thing that escapes the relay's own
+ * guards — every other failure becomes a row outcome or a warn line further in — so it is
+ * what reaches the outer catch, which exists as a backstop.
+ */
+function unprintableRejection(): Error {
+  const error = new Error('ignored');
+  Object.defineProperty(error, 'message', {
+    get() {
+      throw new TypeError('this message cannot be read');
+    },
+  });
+  return error;
+}
+
 beforeEach(() => {
   mockCallService.mockReset();
+  // Outside a request scope, which is where every case below starts: `after()` throws and
+  // the kick falls back to draining immediately.
+  mockAfter.mockReset();
+  mockAfter.mockImplementation(() => {
+    throw new Error('`after` was called outside a request scope.');
+  });
 });
 
 test('a create intent becomes POST /api/todos/origin with its payload intact', async () => {
@@ -482,6 +520,50 @@ test('kickPendingTodos drains every producer and never throws into the page acti
   );
   expect(reportedRecords(MEAL_QUEUE)).toEqual([{ id: 'k1', published: true }]);
   expect(reportedRecords(MEDITATION_QUEUE)).toEqual([{ id: 'k2', published: true }]);
+});
+
+test('a kick inside a request scope schedules the drain with after(), not beside it', async () => {
+  routeMealQueue(intent('a1', 'todos.complete', tickPayload));
+  const scheduled = scheduledByAfter();
+
+  kickPendingTodos();
+
+  expect(mockAfter).toHaveBeenCalledTimes(1);
+  expect(scheduled).toHaveLength(1);
+  // Nothing has been sent yet: the drain waits for the response, which is how a
+  // redirect thrown afterwards can no longer cut it short.
+  expect(queueReads()).toEqual([]);
+
+  await scheduled[0]();
+
+  expect(reportedRecords()).toEqual([{ id: 'a1', published: true }]);
+});
+
+test('a kick outside a request scope still drains, when after() refuses to schedule', async () => {
+  routeMealQueue(intent('a2', 'todos.complete', tickPayload));
+
+  expect(() => kickPendingTodos()).not.toThrow();
+  await settleDrain();
+
+  // The `after()` call was tried and threw; the fallback is what delivered the row.
+  expect(mockAfter).toHaveBeenCalledTimes(1);
+  expect(reportedRecords()).toEqual([{ id: 'a2', published: true }]);
+});
+
+test('a drain that fails inside after() is warned, never rethrown', async () => {
+  const scheduled = scheduledByAfter();
+  routeMealQueueThrough([intent('e1', 'todos.complete', tickPayload)], () =>
+    Promise.reject(unprintableRejection()),
+  );
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+  kickPendingTodos();
+  await expect(scheduled[0]()).resolves.toBeUndefined();
+
+  expect(String(warn.mock.calls[0][0])).toBe(
+    'todo outbox relay: drain failed: this message cannot be read',
+  );
+  jest.restoreAllMocks();
 });
 
 test('kickPendingTodos is quiet when no producer can be read', async () => {
