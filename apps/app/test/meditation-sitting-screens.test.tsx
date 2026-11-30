@@ -12,12 +12,22 @@
  */
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { CompleteSitting } from '@/app/meditation/complete-sitting';
+import { IdleScreen } from '@/app/meditation/idle-screen';
 import { RunningSitting, type RunningSittingProps } from '@/app/meditation/running-sitting';
 import { SittingTimer } from '@/app/meditation/sitting-timer';
+import { primeSittingAudio } from '@/lib/meditation-bells';
 import type { BellChoice } from '@/lib/meditation-clock';
 import { MEDITATION_LENGTH_KEY } from '@/lib/meditation-length';
 
 const refresh = jest.fn();
+
+/** Priming stays a spy: the real player keeps its behaviour, and this file asserts only the order. */
+jest.mock('@/lib/meditation-bells', () => ({
+  ...jest.requireActual('@/lib/meditation-bells'),
+  primeSittingAudio: jest.fn(),
+}));
+
+const prime = primeSittingAudio as jest.Mock;
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ refresh, push: jest.fn(), replace: jest.fn(), back: jest.fn() }),
@@ -145,6 +155,7 @@ beforeEach(() => {
   jest.setSystemTime(START_MS);
   refresh.mockReset();
   recordKept.mockReset();
+  prime.mockClear();
   document.cookie = `${MEDITATION_LENGTH_KEY}=;path=/;max-age=0`;
 });
 
@@ -409,6 +420,16 @@ describe('a sitting driven end to end', () => {
     expect(button('Stop')).toBeTruthy();
 
     refuse.mockRestore();
+  });
+
+  it('primes the audio inside the Start tap, before the sitting is handed on', () => {
+    const onStart = jest.fn();
+    render(<IdleScreen plannedMinutes={PLANNED_MINUTES} bells={BELLS_OFF} onStart={onStart} />);
+
+    fireEvent.click(button('Start'));
+
+    expect(prime).toHaveBeenCalledTimes(1);
+    expect(prime.mock.invocationCallOrder[0]).toBeLessThan(onStart.mock.invocationCallOrder[0]);
   });
 
   it('sets the idle blocks on the section rhythm and the rows on their own nested one', () => {
