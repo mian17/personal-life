@@ -37,7 +37,10 @@ export async function currentAccessToken(): Promise<string | undefined> {
 }
 
 /** Under the lock, the pair this call saw may already be someone else's history. */
-async function rotateIfStillStale(stored: StoredTokens, skewMs: number): Promise<string | undefined> {
+async function rotateIfStillStale(
+  stored: StoredTokens,
+  skewMs: number,
+): Promise<string | undefined> {
   const latest = await readTokens();
   if (latest === undefined) return undefined;
   // A different access token means another process rotated while this one waited: its pair
