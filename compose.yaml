@@ -364,6 +364,10 @@ services:
       # resource falls through to its own hostname, so a runner asking for
       # `https://life-ops` would carry `aud: life-ops` and all seven services
       # would reject it as a token minted for somebody else.
+      # This default only ever applies to a fresh clone: a host whose `.env`
+      # already sets OIDC_AUDIENCE_MAP keeps its own value untouched — compose
+      # substitutes it and the default never runs — so the deployed host has to be
+      # updated by hand before `https://life-ops` maps to `life-api` there.
       OIDC_AUDIENCE_MAP: ${OIDC_AUDIENCE_MAP:-https://note-service=life-api,https://tags-service=life-api,https://todo-service=life-api,https://meal-service=life-api,https://focus-service=life-api,https://feedback-service=life-api,https://meditation-service=life-api,https://life-ops=life-api}
       # Forwarded headers are believed only when this says a proxy set them. The
       # BFF reads the same flag, which is what keeps the IdP's `Secure`-cookie
@@ -493,13 +497,13 @@ services:
   # source as root, which is the same EACCES one level up.
   #
   # `/repo` is `:ro`: this container serves the deployed tree and must never be able
-  # to write it back. The one write it wants there is the gateway's on-disk tool
-  # cache, which lands beside its config (`gateway.json.tools-cache.json`); that write
-  # is best-effort and swallowed, so a read-only mount costs one upstream handshake
-  # per `docker exec` and nothing else. The credentials mount is the opposite and
-  # stays read-write: the IdP rotates the refresh token on every use, so the new value
-  # has to go back to disk or the next call presents a replayed grant, which the IdP
-  # answers by killing the whole chain until `login` is run again.
+  # to write it back. The one write it wants is the gateway's on-disk tool cache, which
+  # `toolCacheFileFor` puts beside the config as `gateway.json.tools-cache.json`, so
+  # `deploy/mcp` is bind-mounted a second time read-write and that file is the only
+  # thing in the deployed tree this container can write. The credentials mount is the
+  # opposite and stays wholly read-write: the IdP rotates the refresh token on every use,
+  # so the new value has to go back to disk or the next call presents a replayed grant,
+  # which the IdP answers by killing the whole chain until `login` is run again.
   #
   # No `ports` (nothing listens), no `depends_on` and no `healthcheck`: it has to come
   # up with a plain `docker compose up -d --build` and must never gate or block a
@@ -518,6 +522,11 @@ services:
       MCP_GATEWAY_CONFIG: /repo/deploy/mcp/gateway.json
     volumes:
       - .:/repo:ro
+      # Read-write only for the directory the tool cache lives in: the write is a temp
+      # file plus a rename beside the config, so the directory has to be writable even
+      # though the rest of the tree is not. Without it the cache write fails and every
+      # `docker exec` pays one upstream handshake it would otherwise have skipped.
+      - ./deploy/mcp:/repo/deploy/mcp
       - ${HOME}/.config/life-ops:/credentials
     networks:
       - life
