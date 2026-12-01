@@ -358,9 +358,13 @@ services:
       OIDC_PRODUCER_PRODUCER_B_REDIRECT_URIS: ${OIDC_PRODUCER_PRODUCER_B_REDIRECT_URIS:-}
       # Audience/resource mapping (defaults preserve note-service).
       OIDC_DEFAULT_RESOURCE: ${OIDC_DEFAULT_RESOURCE:-https://note-service}
-      # Every registered resource maps to the shared ecosystem audience; each
-      # service verifies `life-api` via its own *_SERVICE_AUDIENCE knob.
-      OIDC_AUDIENCE_MAP: ${OIDC_AUDIENCE_MAP:-https://note-service=life-api,https://tags-service=life-api,https://todo-service=life-api,https://meal-service=life-api}
+      # Every registered resource plus the ops CLI/MCP resource maps to the one
+      # ecosystem audience; each service verifies `life-api` via its own
+      # *_SERVICE_AUDIENCE knob. Missing an entry is not a soft failure: the
+      # resource falls through to its own hostname, so a runner asking for
+      # `https://life-ops` would carry `aud: life-ops` and all seven services
+      # would reject it as a token minted for somebody else.
+      OIDC_AUDIENCE_MAP: ${OIDC_AUDIENCE_MAP:-https://note-service=life-api,https://tags-service=life-api,https://todo-service=life-api,https://meal-service=life-api,https://focus-service=life-api,https://feedback-service=life-api,https://meditation-service=life-api,https://life-ops=life-api}
       # Forwarded headers are believed only when this says a proxy set them. The
       # BFF reads the same flag, which is what keeps the IdP's `Secure`-cookie
       # decision and the app's gate agreeing on the URL the browser used.
@@ -470,6 +474,53 @@ services:
     networks:
       - life
     restart: unless-stopped
+
+  # --- MCP runner (ops CLI + MCP gateway) -------------------------------------
+  # An idle box, not a server. `packages/mcp-gateway` speaks stdio only — its entry
+  # reads one JSON-RPC line at a time and spawns each upstream for the single call
+  # that needs it — so an MCP client on the host does the real work and needs only a
+  # process of its own to exec into. This is that process: it holds the checkout and
+  # the credential store, sleeps, and joins `life` so the upstreams it spawns reach
+  # every service by its compose name.
+  #
+  # `container_name` is part of the contract rather than a convenience: the one-line
+  # pi client config targets `life-ops-mcp` in `docker exec`, so a compose-generated
+  # name would break a config the user pasted once and never revisits. `user` follows
+  # the host uid/gid (MCP_RUNNER_UID/MCP_RUNNER_GID override) because the credential
+  # directory is bind-mounted from the host — a root-owned refresh token makes the
+  # owner's next `login` fail with EACCES on its own file. That directory must exist
+  # and belong to this user before the first `up`: Docker creates a missing bind
+  # source as root, which is the same EACCES one level up.
+  #
+  # `/repo` is `:ro`: this container serves the deployed tree and must never be able
+  # to write it back. The one write it wants there is the gateway's on-disk tool
+  # cache, which lands beside its config (`gateway.json.tools-cache.json`); that write
+  # is best-effort and swallowed, so a read-only mount costs one upstream handshake
+  # per `docker exec` and nothing else. The credentials mount is the opposite and
+  # stays read-write: the IdP rotates the refresh token on every use, so the new value
+  # has to go back to disk or the next call presents a replayed grant, which the IdP
+  # answers by killing the whole chain until `login` is run again.
+  #
+  # No `ports` (nothing listens), no `depends_on` and no `healthcheck`: it has to come
+  # up with a plain `docker compose up -d --build` and must never gate or block a
+  # start, so it also declares no profile and is never opt-in.
+  mcp-runner:
+    image: node:24-bookworm-slim
+    container_name: life-ops-mcp
+    command: ['sleep', 'infinity']
+    restart: unless-stopped
+    user: '${MCP_RUNNER_UID:-1000}:${MCP_RUNNER_GID:-1000}'
+    working_dir: /repo
+    environment:
+      # Set here rather than by the client: `docker exec` does not forward the host's
+      # environment, so an exec'ed process would otherwise start with no config at all
+      # and fail on the gateway's first `MCP_GATEWAY_CONFIG is not set`.
+      MCP_GATEWAY_CONFIG: /repo/deploy/mcp/gateway.json
+    volumes:
+      - .:/repo:ro
+      - ${HOME}/.config/life-ops:/credentials
+    networks:
+      - life
 
   # --- Redis (Task 6) ---------------------------------------------------------
   # One instance per service (app, idp, note, tags, todo, meal, feedback): app is the

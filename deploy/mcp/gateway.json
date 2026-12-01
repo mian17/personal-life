@@ -1,0 +1,20 @@
+{
+  "mcpServers": {
+    "ops": {
+      "command": "node",
+      "args": ["/repo/packages/ops/dist/mcp/entry.js"],
+      "env": {
+        "LIFE_OPS_SERVICE": "notes,todo,meal,tags,focus,feedback,meditation",
+        "LIFE_OPS_API_BASE_NOTES": "http://note-service:3001",
+        "LIFE_OPS_API_BASE_TAGS": "http://tags-service:3004",
+        "LIFE_OPS_API_BASE_TODO": "http://todo-service:3005",
+        "LIFE_OPS_API_BASE_FEEDBACK": "http://feedback-service:3008",
+        "LIFE_OPS_API_BASE_MEAL": "http://meal-service:3106",
+        "LIFE_OPS_API_BASE_FOCUS": "http://focus-service:3107",
+        "LIFE_OPS_API_BASE_MEDITATION": "http://meditation-service:3109",
+        "LIFE_OPS_RESOURCE": "https://life-ops",
+        "LIFE_OPS_CREDENTIALS_PATH": "/credentials/credentials.json"
+      }
+    }
+  }
+}
