@@ -73,8 +73,8 @@
     "*.{js,jsx,mjs,cjs,json,css,md,yml,yaml}": "prettier --write"
   },
   "overrides": {
-    "glob@>=9.0.0 <=14.0.1": "14.0.2",
-    "minimatch@>=7.0.0 <11.0.1": "11.0.1",
+    "glob@>=9.0.0 <=14.0.5": "14.0.7",
+    "minimatch@>=7.0.0 <11.0.8": "11.0.10",
     "better-sqlite3": "^13"
   },
   "allowScripts": {
