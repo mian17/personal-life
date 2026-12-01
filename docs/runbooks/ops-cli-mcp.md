@@ -107,16 +107,20 @@ package it reaches through the checkout's own symlink at `node_modules/@life/sha
 relative link, like the ones `node_modules/.bin` holds, that follows the bind mount — so
 `npm install` must have run in the checkout being served and no `NODE_PATH` is needed.
 
-**4. Two sessions can kill the token chain.** Each `docker exec` is a fresh process with its
-own store open, and both refresh once the access token is inside the 60 s skew
-(`DEFAULT_REFRESH_SKEW_MS` in `packages/ops/src/auth/token-provider.ts`). Two sessions
-landing near that edge can therefore rotate the same refresh token, and the IdP treats the
-second rotation of one grant as a replay — it kills the chain, and every later call answers
-`unauthenticated` until `login` is run again. Serialise the calls (one session at a time), or
-re-login when a call suddenly reports a missing token. The real fix is one resident
-streamable-HTTP server owning a single token store for every client, which the gateway does
-not have: `packages/mcp-gateway/src/server.ts` speaks stdio only. That is a future spec'd
-change, explicitly not part of the PR that added this runner.
+**4. Concurrent calls take turns on one rotating token.** The gateway spawns a fresh ops
+process for every `tools/call` by design (`packages/mcp-gateway/src/upstream.ts`), so two
+overlapping calls really are two processes — and the IdP consumes a refresh token on every
+use, revoking the whole grant when one arrives twice. They no longer present it twice: a
+process whose stored token is inside the 60 s skew takes an exclusive lock file beside the
+store (`<credentialsPath>.lock`, `packages/ops/src/auth/refresh-lock.ts`), re-reads the
+store under it, and returns the pair an earlier rotation wrote instead of a consumed token.
+You can therefore run several pi sessions and parallel tool calls: nothing needs
+serialising, and no extra login follows from adding a client. What still costs a login is a
+process killed mid-rotation — dying between the IdP consuming the token and the local write
+strands the grant, and the lock cannot prevent that, because the rotation already happened —
+plus a refresh token that expires after seven days without use. Run `login` in either case.
+The lock is metadata beside the store, never a token, so the credential file stays the only
+place a credential rests.
 
 ## The meditation module, worked through
 
