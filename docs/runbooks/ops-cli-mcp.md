@@ -59,11 +59,10 @@ so the chain holds only while each rotation is written back; once one is rejecte
 ## The deployed stack
 
 The compose stack carries an idle `mcp-runner` service (`container_name: life-ops-mcp`) so a
-pi session reaches the deployed data with one static line, instead of a client config that
-carries an env file and a cwd for whichever machine built the packages. Nothing listens in
-that container: `packages/mcp-gateway` is stdio-only and spawns each upstream for the single
-call that needs it, so the service only has to exist, hold the checkout and the credential
-store, and sit on the `life` network.
+pi session reaches the deployed data with one static line rather than a per-machine client
+config. Nothing listens in that container: `packages/mcp-gateway` is stdio-only and spawns
+each upstream for the single call that needs it, so the service only has to exist, hold the
+checkout and the credential store, and sit on the `life` network.
 
 **1. Log in once, against the deployed IdP.** The IdP publishes loopback `127.0.0.1:3003`
 while its discovery document returns the tailnet issuer, so a token minted through loopback
@@ -78,7 +77,10 @@ IDP_ISSUER=http://127.0.0.1:3003 LIFE_OPS_CLIENT_ID=dev LIFE_OPS_RESOURCE=https:
 It opens a browser at the deployed IdP and writes `~/.config/life-ops/credentials.json`
 (`0600`). Port 8080 must be free on this host: the `dev` client registers only
 `http://127.0.0.1:8080/cb` (`apps/idp/src/oidc/clients.ts`), so any other port answers
-`invalid_redirect_uri` rather than falling back.
+`invalid_redirect_uri` rather than falling back. Confirm the same host maps this resource:
+`OIDC_AUDIENCE_MAP` in the host `.env` — or the compose default when it sets none — has to
+carry `https://life-ops=life-api`, because a resource with no mapping falls through to its
+own hostname and every call then answers `401` even though `login` succeeded.
 
 **2. Point pi at the runner.** One line in `~/.pi/agent/mcp.json`:
 
@@ -99,7 +101,11 @@ it — the credential store is the only thing that carries auth, and it lives on
 `docker compose up -d --build`; there is no separate command and no profile to opt into. It
 does need the built entries in the checkout it serves, because the exec runs `dist/entry.js`
 through the bind mount rather than building anything inside the container: run `npm run build`
-so `packages/ops/dist` and `packages/mcp-gateway/dist` exist before the first call.
+so `packages/ops/dist` and `packages/mcp-gateway/dist` exist before the first call. The build
+is not the whole prerequisite either: the exec'ed entry imports `@life/shared`, a workspace
+package it reaches through the checkout's own symlink at `node_modules/@life/shared` — a
+relative link, like the ones `node_modules/.bin` holds, that follows the bind mount — so
+`npm install` must have run in the checkout being served and no `NODE_PATH` is needed.
 
 **4. Two sessions can kill the token chain.** Each `docker exec` is a fresh process with its
 own store open, and both refresh once the access token is inside the 60 s skew
