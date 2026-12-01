@@ -59,10 +59,11 @@ so the chain holds only while each rotation is written back; once one is rejecte
 ## The deployed stack
 
 The compose stack carries an idle `mcp-runner` service (`container_name: life-ops-mcp`) so a
-pi session reaches the deployed data with one static line instead of a local checkout and a
-local login. Nothing listens in that container: `packages/mcp-gateway` is stdio-only and
-spawns each upstream for the single call that needs it, so the service only has to exist,
-hold the checkout and the credential store, and sit on the `life` network.
+pi session reaches the deployed data with one static line, instead of a client config that
+carries an env file and a cwd for whichever machine built the packages. Nothing listens in
+that container: `packages/mcp-gateway` is stdio-only and spawns each upstream for the single
+call that needs it, so the service only has to exist, hold the checkout and the credential
+store, and sit on the `life` network.
 
 **1. Log in once, against the deployed IdP.** The IdP publishes loopback `127.0.0.1:3003`
 while its discovery document returns the tailnet issuer, so a token minted through loopback
