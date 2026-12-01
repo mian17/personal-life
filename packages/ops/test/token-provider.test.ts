@@ -11,7 +11,8 @@
  * an executor wired as `cli/run.ts` wires it rotates exactly like the MCP one. No
  * test contacts the real IdP.
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -32,6 +33,9 @@ const TEN_MINUTES_MS = 600_000;
 const EXPIRING_SOON_MS = 1_000;
 /** Wider than an hour, so a freshly rotated pair is inside the window too. */
 const ALWAYS_ROTATE_SKEW_MS = String(2 * ONE_HOUR_MS);
+/** The `.ts` hook and the child entry the race spawns, both relative to the package directory. */
+const TRANSPILE_HOOK = './test/support/transpile-require.cjs';
+const TOKEN_READER_FIXTURE = 'test/support/token-reader-fixture.ts';
 
 let idp: StubIdp;
 let api: StubApi;
@@ -173,6 +177,26 @@ describe('concurrent readers', () => {
 
     await expect(currentAccessToken()).rejects.toThrow(REFRESH_REJECTED_DETAIL);
   });
+
+  it('two processes share one rotation', async () => {
+    process.env.LIFE_OPS_REFRESH_SKEW_MS = ALWAYS_ROTATE_SKEW_MS;
+    await storeExpiringTokens();
+
+    const runs = await Promise.all([readTokenInChild(), readTokenInChild()]);
+    const rotated = (await readTokens())?.accessToken;
+
+    // Both children saw the same stale pair, so only one may present the refresh token: the stub
+    // IdP consumes it on use and answers a replay with `invalid_grant`, exactly as the real one
+    // revokes the grant family. One rotation is therefore the whole proof of mutual exclusion.
+    expect(idp.rotations()).toBe(1);
+    expect(rotated).not.toBe(sampleApiToken);
+    // A rotated pair is still inside a 2 h skew, so what stops the loser from rotating again is
+    // that the store's access token is no longer the one it saw — the token-identity short-circuit
+    // under the lock, not the age. Without the lock the loser exits 1 with that `invalid_grant`.
+    expect(runs.map(answerOf)).toEqual([rotated, rotated]);
+    expect(runs.map((run) => run.code)).toEqual([0, 0]);
+    expect(lockFilesIn(credentialDirectory)).toEqual([]);
+  });
 });
 
 describe('LIFE_OPS_REFRESH_SKEW_MS', () => {
@@ -262,6 +286,55 @@ describe('the adapters', () => {
 async function storeExpiringTokens(): Promise<void> {
   const stored = await login({ issuer: idp.issuer, openBrowser: idp.openBrowser });
   await storeTokens({ ...stored, expiresAt: Date.now() + EXPIRING_SOON_MS });
+}
+
+/** One spawned reader: what it printed, what it complained about, and how it exited. */
+interface TokenReaderRun {
+  stdout: string;
+  stderr: string;
+  code: number | null;
+}
+
+/**
+ * The child half of the race: the fixture through the same `.ts` hook the SDK suite spawns with.
+ * It inherits this suite's `LIFE_OPS_CREDENTIALS_PATH`, `IDP_ISSUER`, and forced-rotate skew, so
+ * both children and the parent resolve one store and one stub IdP — no environment is invented
+ * here, and `cwd` is the package directory so the two relative paths line up.
+ */
+function readTokenInChild(): Promise<TokenReaderRun> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--require', TRANSPILE_HOOK, TOKEN_READER_FIXTURE], {
+      cwd: packageRoot(),
+      env: { ...process.env },
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk: string) => {
+      stdout += chunk;
+    });
+    child.stderr.on('data', (chunk: string) => {
+      stderr += chunk;
+    });
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ stdout, stderr, code }));
+  });
+}
+
+/** A child's answer: its token, or the failure it exited with — stderr rides into the assertion. */
+function answerOf(run: TokenReaderRun): string {
+  return run.code === 0 ? run.stdout.trim() : `exit ${run.code}: ${run.stderr.trim()}`;
+}
+
+/** What a settled run left in the credential directory: the release runs in a `finally`, so none. */
+function lockFilesIn(directory: string): string[] {
+  return readdirSync(directory).filter((name) => name.endsWith('.lock'));
+}
+
+/** The package directory the suite runs from — the children's cwd, so relative paths line up. */
+function packageRoot(): string {
+  return join(__dirname, '..');
 }
 
 async function askToolCall(): Promise<unknown> {
