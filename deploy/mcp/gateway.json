@@ -12,6 +12,7 @@
         "LIFE_OPS_API_BASE_MEAL": "http://meal-service:3106",
         "LIFE_OPS_API_BASE_FOCUS": "http://focus-service:3107",
         "LIFE_OPS_API_BASE_MEDITATION": "http://meditation-service:3109",
+        "IDP_ISSUER": "http://idp:3003",
         "LIFE_OPS_RESOURCE": "https://life-ops",
         "LIFE_OPS_CREDENTIALS_PATH": "/credentials/credentials.json"
       }
