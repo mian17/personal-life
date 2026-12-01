@@ -56,6 +56,68 @@ process, so a login outlives one access token. The IdP rotates the refresh token
 use and treats a replayed one as a stolen grant (`apps/idp/src/oidc/refresh-token.policy.ts`),
 so the chain holds only while each rotation is written back; once one is rejected, log in again.
 
+## The deployed stack
+
+The compose stack carries an idle `mcp-runner` service (`container_name: life-ops-mcp`) so a
+pi session reaches the deployed data with one static line rather than a per-machine client
+config. Nothing listens in that container: `packages/mcp-gateway` is stdio-only and spawns
+each upstream for the single call that needs it, so the service only has to exist, hold the
+checkout and the credential store, and sit on the `life` network.
+
+**1. Log in once, against the deployed IdP.** The IdP publishes loopback `127.0.0.1:3003`
+while its discovery document returns the tailnet issuer, so a token minted through loopback
+still carries the `iss` every service verifies. Point the CLI's issuer at the published port
+and the login works against the running stack:
+
+```bash
+IDP_ISSUER=http://127.0.0.1:3003 LIFE_OPS_CLIENT_ID=dev LIFE_OPS_RESOURCE=https://life-ops \
+  node packages/ops/dist/cli/entry.js login
+```
+
+It opens a browser at the deployed IdP and writes `~/.config/life-ops/credentials.json`
+(`0600`). Port 8080 must be free on this host: the `dev` client registers only
+`http://127.0.0.1:8080/cb` (`apps/idp/src/oidc/clients.ts`), so any other port answers
+`invalid_redirect_uri` rather than falling back. Confirm the same host maps this resource:
+`OIDC_AUDIENCE_MAP` in the host `.env` — or the compose default when it sets none — has to
+carry `https://life-ops=life-api`, because a resource with no mapping falls through to its
+own hostname and every call then answers `401` even though `login` succeeded.
+
+**2. Point pi at the runner.** One line in `~/.pi/agent/mcp.json`:
+
+```json
+{"mcpServers":{"life":{"command":"docker","args":["exec","-i","life-ops-mcp","node","/repo/packages/mcp-gateway/dist/entry.js"],"description":"personal-life gateway: notes, todo, meals, tags, focus, feedback, meditation"}}}
+```
+
+Tools arrive as `mcp__life__ops__notes_list` — `life` is pi's own server prefix, `ops` is
+the gateway config key that `src/merge.ts` turns into a name prefix, and `notes_list` is the
+ops tool underneath. `MCP_GATEWAY_CONFIG` is set in the container's `environment:` rather
+than in this line because `docker exec` does not forward host environment variables: an
+exported value on this machine reaches the exec'ed process as nothing, and the gateway would
+fail its first call with `MCP_GATEWAY_CONFIG is not set`. The config itself is
+`deploy/mcp/gateway.json`, committed, so a fresh clone works after `up -d` with no secret in
+it — the credential store is the only thing that carries auth, and it lives on the host.
+
+**3. Start it with the stack.** The runner comes up with the ordinary
+`docker compose up -d --build`; there is no separate command and no profile to opt into. It
+does need the built entries in the checkout it serves, because the exec runs `dist/entry.js`
+through the bind mount rather than building anything inside the container: run `npm run build`
+so `packages/ops/dist` and `packages/mcp-gateway/dist` exist before the first call. The build
+is not the whole prerequisite either: the exec'ed entry imports `@life/shared`, a workspace
+package it reaches through the checkout's own symlink at `node_modules/@life/shared` — a
+relative link, like the ones `node_modules/.bin` holds, that follows the bind mount — so
+`npm install` must have run in the checkout being served and no `NODE_PATH` is needed.
+
+**4. Two sessions can kill the token chain.** Each `docker exec` is a fresh process with its
+own store open, and both refresh once the access token is inside the 60 s skew
+(`DEFAULT_REFRESH_SKEW_MS` in `packages/ops/src/auth/token-provider.ts`). Two sessions
+landing near that edge can therefore rotate the same refresh token, and the IdP treats the
+second rotation of one grant as a replay — it kills the chain, and every later call answers
+`unauthenticated` until `login` is run again. Serialise the calls (one session at a time), or
+re-login when a call suddenly reports a missing token. The real fix is one resident
+streamable-HTTP server owning a single token store for every client, which the gateway does
+not have: `packages/mcp-gateway/src/server.ts` speaks stdio only. That is a future spec'd
+change, explicitly not part of the PR that added this runner.
+
 ## The meditation module, worked through
 
 `meditation` is the module whose resource names differ from the URLs behind them, so it is

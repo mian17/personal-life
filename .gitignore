@@ -35,3 +35,6 @@ __pycache__/
 .scannerwork/
 # Sonar hook scratch (per-service copies the local hook writes; never committed)
 **/.sonar-hook-scratch/
+# MCP gateway tool-table cache the mcp-runner container writes beside the config, one file per
+# config hash — per-deployment machine state, rebuilt from one upstream handshake; never committed
+deploy/mcp/*.tools-cache.json
