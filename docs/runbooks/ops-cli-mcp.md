@@ -82,6 +82,15 @@ It opens a browser at the deployed IdP and writes `~/.config/life-ops/credential
 carry `https://life-ops=life-api`, because a resource with no mapping falls through to its
 own hostname and every call then answers `401` even though `login` succeeded.
 
+That issuer is the host's. The gateway's upstream runs inside the `mcp-runner` container,
+which has neither a tailnet route nor an IdP on loopback, so it refreshes against the
+compose-internal issuer `deploy/mcp/gateway.json` sets as `IDP_ISSUER` (`http://idp:3003`).
+The two differ only in transport — the IdP stamps `iss` from its own `IDP_ISSUER`, so a
+token minted either way carries the `iss` every service verifies — and without the variable
+a refresh inside the container cannot even discover endpoints: the login looks fine, then
+every call answers `credentials expired and the refresh was rejected` as soon as the first
+access token expires.
+
 **2. Point pi at the runner.** One line in `~/.pi/agent/mcp.json`:
 
 ```json
