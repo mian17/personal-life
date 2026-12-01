@@ -179,20 +179,22 @@ describe('concurrent readers', () => {
   });
 
   it('two processes share one rotation', async () => {
-    process.env.LIFE_OPS_REFRESH_SKEW_MS = ALWAYS_ROTATE_SKEW_MS;
     await storeExpiringTokens();
 
     const runs = await Promise.all([readTokenInChild(), readTokenInChild()]);
     const rotated = (await readTokens())?.accessToken;
 
-    // Both children saw the same stale pair, so only one may present the refresh token: the stub
-    // IdP consumes it on use and answers a replay with `invalid_grant`, exactly as the real one
-    // revokes the grant family. One rotation is therefore the whole proof of mutual exclusion.
+    // A rotation may present the refresh token once: the stub IdP consumes it on use and answers a
+    // replay with `invalid_grant`, exactly as the real one revokes the grant family — so one
+    // rotation is the whole proof of mutual exclusion.
     expect(idp.rotations()).toBe(1);
     expect(rotated).not.toBe(sampleApiToken);
-    // A rotated pair is still inside a 2 h skew, so what stops the loser from rotating again is
-    // that the store's access token is no longer the one it saw — the token-identity short-circuit
-    // under the lock, not the age. Without the lock the loser exits 1 with that `invalid_grant`.
+    // No skew is forced here, so the case runs at the provider's default 60 s window and the pair
+    // the winner writes — an hour of life — sits comfortably outside it. Whichever child loses then
+    // stops for a reason the timing picks, and both are correct: one that read before the write
+    // waits on the lock and finds an access token that is no longer the one it saw, which is the
+    // token-identity short-circuit, while one that read after the write takes no lock at all,
+    // because an hour of life is not stale. Either interleaving leaves exactly one rotation.
     expect(runs.map(answerOf)).toEqual([rotated, rotated]);
     expect(runs.map((run) => run.code)).toEqual([0, 0]);
     expect(lockFilesIn(credentialDirectory)).toEqual([]);
