@@ -364,11 +364,16 @@ services:
       # resource falls through to its own hostname, so a runner asking for
       # `https://life-ops` would carry `aud: life-ops` and all seven services
       # would reject it as a token minted for somebody else.
-      # This default only ever applies to a fresh clone: a host whose `.env`
-      # already sets OIDC_AUDIENCE_MAP keeps its own value untouched — compose
-      # substitutes it and the default never runs — so the deployed host has to be
-      # updated by hand before `https://life-ops` maps to `life-api` there.
-      OIDC_AUDIENCE_MAP: ${OIDC_AUDIENCE_MAP:-https://note-service=life-api,https://tags-service=life-api,https://todo-service=life-api,https://meal-service=life-api,https://focus-service=life-api,https://feedback-service=life-api,https://meditation-service=life-api,https://life-ops=life-api}
+      # The default covers all eight resources, but only for a host whose `.env`
+      # sets nothing: a `.env` still carrying OIDC_AUDIENCE_MAP wins, because
+      # compose substitutes it and never consults the default. The four entries
+      # after the substitution are therefore required rather than optional —
+      # `https://life-ops`, which the MCP runner asks for, plus focus, feedback
+      # and meditation, none of which an older four-entry `.env` lists — so they
+      # are appended outside it and a plain `up -d --build` maps them whatever the
+      # host holds. The parser keeps the last entry per resource, so an appended
+      # entry wins over a stale one.
+      OIDC_AUDIENCE_MAP: ${OIDC_AUDIENCE_MAP:-https://note-service=life-api,https://tags-service=life-api,https://todo-service=life-api,https://meal-service=life-api,https://focus-service=life-api,https://feedback-service=life-api,https://meditation-service=life-api,https://life-ops=life-api},https://focus-service=life-api,https://feedback-service=life-api,https://meditation-service=life-api,https://life-ops=life-api
       # Forwarded headers are believed only when this says a proxy set them. The
       # BFF reads the same flag, which is what keeps the IdP's `Secure`-cookie
       # decision and the app's gate agreeing on the URL the browser used.
