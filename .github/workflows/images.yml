@@ -1,0 +1,248 @@
+# Publishes the nine built images to Docker Hub, one public repository per
+# service, on a release tag. Nothing else in this repository ships outward: every
+# other workflow tests source or boots the stack on a temporary runner, so a green
+# CI run says nothing about whether the image a stranger can pull exists at all,
+# was built from the commit the tag names, or carries the newest version. That gap
+# is what this workflow closes.
+#
+# It is deliberately paranoid before it pushes: a Docker Hub tag cannot be taken
+# back once someone has pulled it, so every step before the first `docker push` is
+# an assertion meant to fail rather than a formality.
+name: Publish images
+
+on:
+  push:
+    # `scripts/release.sh` tags `v<version>` on the commit it ships, so a tag push
+    # IS the release event. Branching this trigger on `dev` instead would publish
+    # mid-flight code under a version nobody tagged.
+    tags: ['v*']
+  # Re-publish an existing tag without cutting a new release: a registry outage
+  # that rolled back a push leaves half the repositories behind, and the fix is a
+  # rerun. A dispatch on a branch is a clean no-op — the job's `if:` skips it,
+  # because a branch name carries no version to publish under.
+  workflow_dispatch:
+
+# One publish per ref, never cancelled. A run killed between image 4 and image 5
+# leaves Docker Hub holding a half-updated release, and the tags already pushed
+# cannot be withdrawn; a second run for the same tag waits its turn instead of
+# replacing the first.
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: false
+
+# The job reads the checkout and pushes with Docker Hub's own credentials. It
+# never writes to this repository, so it is granted no write scope at all.
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    # A branch dispatch has no release version — `GITHUB_REF_NAME` would be the
+    # branch name — so the job is skipped rather than failed: nothing to publish is
+    # not an error. `github` is one of the four contexts a job-level `if:` may read;
+    # the credential gate cannot live here (see `PUBLISH` below).
+    if: github.ref_type == 'tag'
+    # Hosted, like every other job here: Docker and Compose v2 are preinstalled,
+    # and the build context is the repository itself, so nothing needs state that
+    # outlives the run.
+    runs-on: ubuntu-latest
+    # Nine image builds from one shared `npm ci` layer, then up to 36 pushes. Tight
+    # enough that a hung build cannot bill the six-hour default, generous enough
+    # that a slow registry day does not kill a release mid-push.
+    timeout-minutes: 45
+    env:
+      # Compose names a built image `<project>-<service>`, and the project defaults
+      # to the checkout directory's basename — an implicit dependency on how the
+      # runner names its workspace, which a fork inherits and cannot see. Pinned,
+      # the retag below addresses `personal-life-<service>` by construction, and the
+      # Docker Hub repository is that same string with the account prefixed.
+      COMPOSE_PROJECT_NAME: personal-life
+      # The credential gate, evaluated once. `secrets` is not a permitted context in
+      # a `jobs.<job_id>.if` (the documented set is `github, needs, vars, inputs`), so
+      # gating the job on secret presence there would make the workflow file itself
+      # invalid — "Unrecognized named-value: 'secrets'". Projecting the test into
+      # `env`, which a step-level `if:` may read, is what keeps a fork's tag push or
+      # an unconfigured manual run green-and-empty instead of red.
+      #
+      # A boolean only: the token never enters the environment, so no step can print
+      # it, and the login action receives it through `with:` alone.
+      PUBLISH: ${{ secrets.DOCKERHUB_USERNAME != '' && secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      # Full history and every tag, both of which are read below: the assertion
+      # compares the tagged commit against `dev` (a shallow clone has no merge-base
+      # to test), and the `latest` decision reads the repository's whole tag list,
+      # where a partial list would let an older release claim `latest` and move
+      # every puller backwards.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # The one step that runs when the credentials are missing, and the only place
+      # the reason for an otherwise empty run is written down. Without it a fork's
+      # tag push ends green with every later step skipped and nothing in the log
+      # saying why — the report that costs the next person an hour.
+      - name: Announce that there is nothing to publish
+        if: env.PUBLISH != 'true'
+        run: |
+          echo "::notice::DOCKERHUB_USERNAME and DOCKERHUB_TOKEN are not both configured for this repository, so ${GITHUB_REF_NAME} published no images."
+          {
+            echo '### No images published'
+            echo
+            echo '`DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` are not both configured, so this run was a no-op.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # A tag pushed by hand from unmerged work would publish code that never went
+      # through the `dev` line, and the resulting Docker Hub tags are permanent. The
+      # fetch is explicit rather than inherited from the checkout so the assertion
+      # does not depend on which refs the checkout happened to collect; `--no-tags`
+      # because it exists to prove `origin/dev`, not to gather refs.
+      - name: Assert the tagged commit is on the dev line
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          git fetch --quiet --no-tags origin '+refs/heads/dev:refs/remotes/origin/dev'
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/dev; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not an ancestor of origin/dev; refusing to publish a commit that never shipped through dev."
+            exit 1
+          fi
+          echo "ok: $GITHUB_REF_NAME is on origin/dev"
+
+      # The three tags every release carries, plus the one it has to earn. `latest`
+      # is computed, never assumed: re-running an older tag (the reason
+      # `workflow_dispatch` exists) must not move `latest` off the newest release,
+      # which would silently downgrade everyone who pulls without a version. The
+      # semver check is the guard for a hand-pushed `va.b` tag, whose derived tags
+      # would be nonsense in a public repository.
+      - name: Resolve the tags this release publishes
+        id: release
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::$GITHUB_REF_NAME is not a v<major>.<minor>.<patch> release tag."
+            exit 1
+          fi
+          git fetch --quiet --tags --force origin
+          newest="$(git tag --list 'v*' | sed 's/^v//' | grep -Ex '[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)"
+          if [[ "$version" == "$newest" ]]; then
+            latest=true
+          else
+            latest=false
+          fi
+          {
+            echo "version=$version"
+            echo "minor=${version%.*}"
+            echo "sha=sha-${GITHUB_SHA:0:7}"
+            echo "latest=$latest"
+          } >> "$GITHUB_OUTPUT"
+          echo "publishing $version (newest release in the repository: $newest) with latest=$latest"
+
+      # Nine images do not fit in the ~14 GB a hosted runner starts with, and the
+      # failure is not a clean one: a full disk makes `npm ci` stall or die mid-layer
+      # with a truncated log, twenty minutes in. The preinstalled toolchains below
+      # are the largest reclaimable blocks and this job uses none of them — it builds
+      # with the images' own Node, not the runner's.
+      - name: Reclaim runner disk before the build
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache
+          docker system prune -af
+          df -h /
+
+      # Compose interpolates the fourteen values this stack is required to have at
+      # boot, so the build needs the same throwaway file the compose-boot job writes;
+      # reusing the generator keeps the two jobs from drifting into two different
+      # ideas of "complete". The generated file is passed with `--env-file` rather than
+      # assumed to be the one compose reads by default, so the build is driven by the
+      # file this step produced and not by whatever a developer happened to have on disk.
+      - name: Generate the CI compose env file
+        id: env
+        if: env.PUBLISH == 'true'
+        run: |
+          env_file=$(scripts/ci-compose-env.sh)
+          echo "path=$env_file" >> "$GITHUB_OUTPUT"
+
+      # Cheapest possible failure: interpolation errors (a missing value, a misparsed
+      # anchor) surface in about a second instead of after a build that already burned
+      # twenty minutes of runner time.
+      - name: Validate the compose configuration
+        if: env.PUBLISH == 'true'
+        env:
+          ENV_FILE: ${{ steps.env.outputs.path }}
+        run: docker compose --env-file "$ENV_FILE" config >/dev/null
+
+      # Derived from compose.yaml, never listed here: a hand-written list drifts both
+      # ways and both are silent. A service added to compose.yaml would never be
+      # published — users pull a stale image of a feature the release notes announce —
+      # and a removed service would leave a repository nobody updates again. Asking
+      # compose which services carry a `build:` block makes the published set the
+      # built set by construction. The list lands in a file because each step is its
+      # own shell.
+      - name: Derive the services that have a Dockerfile
+        if: env.PUBLISH == 'true'
+        env:
+          ENV_FILE: ${{ steps.env.outputs.path }}
+        run: |
+          set -euo pipefail
+          docker compose --env-file "$ENV_FILE" config --format json \
+            | python3 -c 'import json,sys; print("\n".join(sorted(n for n, s in json.load(sys.stdin)["services"].items() if s.get("build"))))' \
+            | sort > "$RUNNER_TEMP/services.txt"
+          mapfile -t services < "$RUNNER_TEMP/services.txt"
+          if [[ "${#services[@]}" -eq 0 ]]; then
+            echo "::error::compose.yaml declares no service with a build block; there is nothing to publish."
+            exit 1
+          fi
+          echo "publishing ${#services[@]} images: ${services[*]}"
+
+      # One build invocation, not nine and not a matrix: all nine Dockerfiles carry a
+      # byte-identical dependency layer (`scripts/preflight-build.sh` asserts it), so
+      # BuildKit runs `npm ci` once and reuses that layer for the other eight. A matrix
+      # would pay for the layer nine times — the slowest, most expensive shape this job
+      # could take, which is the whole reason it is a single job.
+      - name: Build the images
+        if: env.PUBLISH == 'true'
+        env:
+          ENV_FILE: ${{ steps.env.outputs.path }}
+        run: docker compose --env-file "$ENV_FILE" build
+
+      # The login sits immediately before the first push and behind it nothing else, so
+      # the token exists for exactly as long as it is needed. It arrives through the
+      # action's `with:`, never through a shell — the difference between a masked secret
+      # and one that reappears in a step's command line if a debug log ever replays it.
+      - name: Log in to Docker Hub
+        if: env.PUBLISH == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      # Compose tagged the nine images `<project>-<service>`, which is not where they
+      # may live: a Docker Hub reference needs the account, so each image is retagged to
+      # `<account>/personal-life-<service>:<tag>`. The tags are the release's identity —
+      # the exact version, the minor line a client may pin to, and the commit a bug
+      # report can name — and `latest` is the fourth, pushed only by the newest release
+      # so it never moves backwards.
+      - name: Push every image under its release tags
+        if: env.PUBLISH == 'true'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          VERSION: ${{ steps.release.outputs.version }}
+          MINOR: ${{ steps.release.outputs.minor }}
+          SHA: ${{ steps.release.outputs.sha }}
+          LATEST: ${{ steps.release.outputs.latest }}
+        run: |
+          set -euo pipefail
+          tags=("$VERSION" "$MINOR" "$SHA")
+          if [[ "$LATEST" == 'true' ]]; then
+            tags+=(latest)
+          fi
+          mapfile -t services < "$RUNNER_TEMP/services.txt"
+          for service in "${services[@]}"; do
+            for tag in "${tags[@]}"; do
+              target="$DOCKERHUB_USERNAME/personal-life-$service:$tag"
+              docker tag "personal-life-$service" "$target"
+              docker push "$target"
+            done
+          done
