@@ -1,5 +1,5 @@
 /**
- * Guards the nine mechanical architecture rules in `scripts/arch-check.mjs`.
+ * Guards the ten mechanical architecture rules in `scripts/arch-check.mjs`.
  *
  * Rule 3 (one database per service) and rule 4 (the designated engine) judge the
  * topology on disk, so each is fed a throwaway worktree holding only the files
@@ -28,6 +28,11 @@
  * manifest) is fed a segment layout that renders `<RouteLayout app="x">` — with no
  * manifest declared, with a manifest missing on disk, and with a manifest whose icon
  * is missing — plus the clean segment and the real checkout, which must be silent.
+ * Rule 12 (every declared producer is reachable) is fed a tree that satisfies it outright
+ * and then breaks one of its three assertions at a time: a descriptor the relay's registry
+ * omits, an origin the grant table only lets read, a delivery whose body names no origin,
+ * and a relay that cannot be read at all, which is a finding rather than a pass. It reads
+ * the real checkout too, where the typed and the raw delivery calls must both pass.
  * The usage cases drive the script as a child process,
  * because exit code and stderr are what they assert.
  *
@@ -48,6 +53,7 @@ import {
   checkEngineIsDesignated,
   checkEnvForwarding,
   checkNoSelfHostedRunners,
+  checkProducerWritesAreReachable,
   checkProducerWritesDrain,
   checkRouteSegmentsShipManifests,
   checkRunArtifactsAreUntracked,
@@ -819,4 +825,167 @@ test('rule 11: a segment shipping its manifest and its icon is silent', () => {
 
 test('rule 11: today’s tree ships a manifest for every accent segment', () => {
   assert.deepEqual(checkRouteSegmentsShipManifests(REPO), []);
+});
+
+/** One producer module: the descriptor naming the origin it writes for. */
+function reachableProducer(prefix, origin) {
+  return [
+    `export const ${prefix}_TODO_PRODUCER = {`,
+    `  service: '${origin}',`,
+    "  area: '/api/a-todo',",
+    '};',
+    '',
+  ].join('\n');
+}
+
+/** The relay: the registry it drains, and the one raw delivery call no typed wrapper covers. */
+function relayRegistry(names) {
+  return [
+    "const TODO_API_URL = process.env.TODO_API_URL ?? 'http://127.0.0.1:3005';",
+    '',
+    `const PRODUCERS: TodoProducer[] = [${names.join(', ')}];`,
+    '',
+    'async function sendRename(payload: RenamePayload, originService: string): Promise<void> {',
+    '  await callService(',
+    '    TODO_API_URL,',
+    '    `/api/todos/origin/${encodeURIComponent(payload.originId)}/rename`,',
+    "    { method: 'POST', body: JSON.stringify({ title: payload.title, originService }) },",
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+}
+
+/** The typed delivery call, where the body's declared type is what carries the origin. */
+function typedDeliveryCall() {
+  return [
+    'export interface TodoOriginCreateBody {',
+    '  title: string;',
+    '  originId: string;',
+    '  originService: string;',
+    '}',
+    '',
+    'export function createTodoWithOrigin(body: TodoOriginCreateBody): Promise<Todo> {',
+    "  return call<Todo>('/api/todos/origin', { method: 'POST', body: JSON.stringify(body) });",
+    '}',
+    '',
+  ].join('\n');
+}
+
+/** A delivery call that posts the title it was given, and nothing about an origin. */
+function unstatedOriginCall() {
+  return [
+    'export function renameOriginTodo(originId: string, title: string): Promise<void> {',
+    '  return callService(',
+    '    TODO_API_URL,',
+    '    `/api/todos/origin/${encodeURIComponent(originId)}/rename`,',
+    "    { method: 'POST', body: JSON.stringify({ title }) },",
+    '  );',
+    '}',
+    '',
+  ].join('\n');
+}
+
+/** The grant table, one row per origin. */
+function grantTable(rows) {
+  return [
+    'export const SELF_SERVICE_GRANT: Record<',
+    '  SelfServiceOrigin,',
+    '  { direction: GrantDirection; scope: GrantScope | null }',
+    '> = {',
+    ...rows.map(
+      ([origin, direction]) => `  '${origin}': { direction: '${direction}', scope: null },`,
+    ),
+    '};',
+    '',
+  ].join('\n');
+}
+
+/**
+ * A tree that satisfies rule 12 outright: one producer, drained by the relay, allowed to write
+ * by the grant table, and delivering to a route that carries its origin. Each case below breaks
+ * exactly one of those, so the finding it asserts is the only one it can be given.
+ *
+ * `registry: null` plants no relay at all, which is the case where the rule has nothing to read.
+ */
+function reachableTree({ registry, grant, delivery } = {}) {
+  const relay =
+    registry === null
+      ? {}
+      : { 'apps/app/lib/outbox-relay.ts': relayRegistry(registry ?? ['MEDITATION_TODO_PRODUCER']) };
+
+  return fixture({
+    'apps/app/lib/meditation-api.ts': reachableProducer('MEDITATION', 'meditation-service'),
+    'apps/app/lib/todo-api.ts': delivery ?? typedDeliveryCall(),
+    'apps/todo-service/src/todos/dto/grant-own-origin.dto.ts':
+      grant ?? grantTable([['meditation-service', 'write']]),
+    ...relay,
+  });
+}
+
+test('rule 12: a producer the relay does not list is never drained, so it is a violation', () => {
+  const root = reachableTree({ registry: [] });
+
+  try {
+    const findings = checkProducerWritesAreReachable(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 12);
+    assert.equal(findings[0].file, join('apps', 'app', 'lib', 'meditation-api.ts'));
+    assert.match(
+      findings[0].message,
+      /MEDITATION_TODO_PRODUCER is exported but absent from PRODUCERS/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 12: a producer whose origin may only read is refused, so it is a violation', () => {
+  const root = reachableTree({ grant: grantTable([['meditation-service', 'read']]) });
+
+  try {
+    const findings = checkProducerWritesAreReachable(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 12);
+    assert.equal(findings[0].file, join('apps', 'app', 'lib', 'meditation-api.ts'));
+    assert.match(findings[0].message, /SELF_SERVICE_GRANT grants direction: 'read'/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 12: a delivery whose body names no origin is refused, so it is a violation', () => {
+  const root = reachableTree({ delivery: unstatedOriginCall() });
+
+  try {
+    const findings = checkProducerWritesAreReachable(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 12);
+    assert.equal(findings[0].file, join('apps', 'app', 'lib', 'todo-api.ts'));
+    assert.equal(findings[0].line, 4);
+    assert.match(
+      findings[0].message,
+      /delivers to \/api\/todos\/origin\/.*\/rename with no originService/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 12: a relay that cannot be read is a finding, never a silent pass', () => {
+  const root = reachableTree({ registry: null });
+
+  try {
+    const findings = checkProducerWritesAreReachable(root);
+    assert.equal(findings.length, 1, JSON.stringify(findings));
+    assert.equal(findings[0].rule, 12);
+    assert.equal(findings[0].file, join('apps', 'app', 'lib', 'outbox-relay.ts'));
+    assert.match(findings[0].message, /is missing or unreadable, so no producer can be shown/);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('rule 12: today’s tree drains, grants and states the origin for every producer', () => {
+  assert.deepEqual(checkProducerWritesAreReachable(REPO), []);
 });

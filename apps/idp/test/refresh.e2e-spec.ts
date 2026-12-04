@@ -208,11 +208,11 @@ describe('Refresh tokens: rotation and reuse detection (e2e)', () => {
     const refreshed = await refreshWith(app, 'dev', first.refresh_token!);
     expect(refreshed.status).toBe(200);
 
-    // Independent lifetimes: access 10 min, refresh 30 days.
+    // Independent lifetimes: access 10 min, refresh 7 days.
     expect(refreshed.body.expires_in).toBe(600);
     const at = decodeJwt(refreshed.body.access_token!);
     expect(at.exp! - at.iat!).toBe(600);
-    expect(REFRESH_TOKEN_TTL_S).toBe(30 * 24 * 60 * 60);
+    expect(REFRESH_TOKEN_TTL_S).toBe(7 * 24 * 60 * 60);
   });
 
   it('persists refresh tokens in idp.db and marks rotated-out tokens consumed', async () => {

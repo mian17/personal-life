@@ -10,6 +10,7 @@ import {
   type PhotoFoodSuggestion,
   type SearchFoodResult,
 } from './gemini.client.js';
+import { PhotoQuota } from './photo-quota.js';
 
 /**
  * DI token for the Gemini client factory.
@@ -96,6 +97,13 @@ export class PhotoService {
   private client?: GeminiClient;
   private usdaClient?: UsdaClient;
 
+  /**
+   * The cost cap in front of `readPhoto`, built here rather than injected because
+   * an estimate is never cached and this module therefore holds no cache client to
+   * count with (`photo-quota.ts` names the ceiling and the upgrade path).
+   */
+  private readonly quota = new PhotoQuota();
+
   constructor(
     @Inject(GEMINI_CLIENT_FACTORY) private readonly makeClient: () => GeminiClient,
     @Inject(USDA_CLIENT_FACTORY) private readonly makeUsdaClient: () => UsdaClient,
@@ -108,12 +116,16 @@ export class PhotoService {
    * ids, and gains the base and vector its id resolves to.
    *
    * @param sub the caller's owner — the scope of every catalog read and of the
-   *   search tool bound below.
+   *   search tool bound below, and the budget the estimate is charged to.
    * @param imageBase64 raw image bytes, base64 — validated by the DTO, decoded
    *   here and handed straight to the model.
    * @param mimeType the client's image type; the model validates it against its
    *   documented allowlist (one owner, `GeminiClient`).
    * @param hint optional steering text — a hint, never a correction.
+   *
+   * Charged before the model is called: one estimate is one billable Gemini
+   * request, so an owner past `PhotoQuota`'s ceiling is refused (429) with no image
+   * sent and no token spent.
    */
   async estimate(
     sub: string,
@@ -123,6 +135,7 @@ export class PhotoService {
   ): Promise<
     { readable: true; items: PhotoEstimateItem[] } | { readable: false; reason: PhotoFailureReason }
   > {
+    await this.quota.admit(sub);
     const offered = new OfferedIds();
     const read = await this.readPhoto(sub, imageBase64, mimeType, hint, offered);
     if (!read.readable) return read;

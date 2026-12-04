@@ -188,7 +188,7 @@ Every other variable compose interpolates (names only):
 `OIDC_APP_CLIENT_ID`, `OIDC_APP_CLIENT_SECRET`, `OIDC_APP_REDIRECT_URI`,
 `OIDC_APP_RESOURCE`, `OIDC_AUDIENCE_MAP`, `OIDC_DEFAULT_RESOURCE`, `TAGS_IDP_JWKS_URL`,
 `TAGS_SERVICE_AUDIENCE`, `TODO_IDP_JWKS_URL`, `TODO_SERVICE_AUDIENCE`, `TODO_TIMEZONE`,
-`TODO_VAPID_PRIVATE_KEY`, `TODO_VAPID_PUBLIC_KEY`, `TODO_VAPID_SUBJECT`.
+`TODO_VAPID_PRIVATE_KEY`, `TODO_VAPID_PUBLIC_KEY`, `TODO_VAPID_SUBJECT`, `TRUST_PROXY`.
 
 Two more reach containers through `env_file` without a compose default, so they are not in
 the interpolation list: `USDA_API_KEY` / `USDA_API_BASE` (meal photo→USDA path) and
@@ -196,15 +196,28 @@ the interpolation list: `USDA_API_KEY` / `USDA_API_BASE` (meal photo→USDA path
 
 - [ ] All eight fail-fast names are set in `.env`.
 - [ ] Six master keys generated and verified as 32 decoded bytes, each distinct.
+- [ ] **`TRUST_PROXY=1` is in `.env`, before the first `docker compose up`.** Both
+      `idp` and `app` read this one flag to decide whether forwarded headers are
+      believable (`apps/idp/src/config/trusted-proxy.ts`,
+      `apps/app/lib/auth/env.ts`), and compose forwards it empty
+      (`compose.yaml:380`, `:458`). Unset behind Serve, the IdP ignores
+      `x-forwarded-proto`, advertises `http://` authorization/token endpoints in its
+      discovery document, and `openid-client` refuses them with `only requests to HTTPS
+      are allowed` — which the app surfaces as the 503 "Identity service unavailable" page
+      at `/auth/login`, so the IdP looks down while serving a document that names the
+      wrong scheme. Confirm once the IdP is up:
+      `curl https://<host>:8443/.well-known/openid-configuration | grep -o '"authorization_endpoint":"[^"]*"'`
+      → must print `https://`, not `http://`. `.env.example:22` carries the entry with the
+      reason.
 - [ ] **`OIDC_AUDIENCE_MAP` contains `https://meal-service=life-api`** — the compose
       default at `compose.yaml:305` now carries note/tags/todo/meal; a `.env` carried from
       an older deploy stops at `todo-service` and every meal API call answers 401. Value
-      form (a **comma**-separated list) is at `.env.example:52`.
+      form (a **comma**-separated list) is at `.env.example:72`.
 - [ ] The optional trios are present if you want the features: `GEMINI_API_KEY`,
       `GEMINI_MODEL`, `GEMINI_API_BASE` (all three, or the photo door answers
       `service-unavailable`) and `TODO_VAPID_PUBLIC_KEY`, `TODO_VAPID_PRIVATE_KEY`,
       `TODO_VAPID_SUBJECT` (unset keeps the reminder sweep off). The VAPID trio is in
-      `.env.example:112-114`, commented out; **the `GEMINI_*` trio is not in
+      `.env.example:141-143`, commented out; **the `GEMINI_*` trio is not in
       `.env.example`** — its names appear in `docs/specs/SPEC-photo-identity.md:328` and in
       the `docs/runbooks/deploy-meal-{stack,nutrition,ingredients}.md` trio.
 - [ ] Redis needs no keys: compose injects `REDIS_URL` per service.

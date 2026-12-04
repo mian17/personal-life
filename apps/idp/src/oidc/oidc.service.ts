@@ -1,7 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { HttpStatus, Injectable } from '@nestjs/common';
+import { TOO_MANY_REQUESTS_MESSAGE } from '@life/service-kit';
 import type { NextFunction, Request, Response } from 'express';
 import { Provider } from 'oidc-provider';
+import { trustedProxy } from '../config/trusted-proxy.js';
 import { SigningKeyService } from '../crypto/signing-key.service.js';
+import { TokenEndpointBudget } from '../limits/token-endpoint-budget.js';
 import { OidcAdapterService } from './adapter/oidc-adapter.service.js';
 import {
   ACCESS_TOKEN_TTL_S,
@@ -97,7 +100,7 @@ export class OidcService {
 
   provider(): Provider {
     if (!this.instance) {
-      this.instance = new Provider(resolveIssuer(), {
+      const provider = new Provider(resolveIssuer(), {
         jwks: this.keys.jwks(),
         clients: staticClients(),
         // Durable state (grants, codes, access tokens, interactions, sessions) in idp.db.
@@ -108,9 +111,11 @@ export class OidcService {
         pkce: { required: () => true },
         // Access-token policy: JWT format, 10-minute TTL, audience-scoped via RFC 8707.
         // The id token is presented in the same exchange, so it takes that same 10 minutes.
-        // Refresh tokens: 30 days, rotated on every use, with reuse detection.
-        // Session/Grant must outlive the refresh token, or grant validation would
-        // cut the refresh chain short before its own TTL.
+        // Refresh tokens: seven days, rotated on every use, with reuse detection.
+        // The grant outlives the refresh token, or grant validation would cut the
+        // refresh chain short before its own TTL; the SSO session is deliberately
+        // shorter than both, so a new authorization needs the password after half
+        // a day (refresh tokens are not session-bound — see refresh-token.policy).
         ttl: {
           AccessToken: ACCESS_TOKEN_TTL_S,
           IdToken: ID_TOKEN_TTL_S,
@@ -182,10 +187,32 @@ export class OidcService {
           openid4vci: { enabled: false },
         },
       });
-      // TLS terminates at Tailscale Serve in production; trust x-forwarded-*.
-      this.instance.proxy = true;
+      this.limitTokenEndpoint(provider);
+      // Forwarded headers are believed only when a real TLS-terminating proxy
+      // sits in front and the operator says so (`TRUST_PROXY=1`). With nothing
+      // in front, honoring them would let any caller claim https — and claim any
+      // address — for itself. The BFF reads the same variable.
+      provider.proxy = trustedProxy();
+      this.instance = provider;
     }
     return this.instance;
+  }
+
+  /**
+   * Spend the token endpoint's budget inside the provider's own Koa chain. Nest
+   * guards never see `/token`: the provider is mounted ahead of Nest's router so
+   * it can read the raw body itself, and the request is answered before a guard
+   * could run.
+   */
+  private limitTokenEndpoint(provider: Provider): void {
+    const budget = new TokenEndpointBudget();
+    const tokenPath = provider.pathFor('token');
+    provider.use(async (context, next) => {
+      if (context.method !== 'POST' || context.path !== tokenPath) return next();
+      if (!(await budget.isOverBudget(context.ip))) return next();
+      context.status = HttpStatus.TOO_MANY_REQUESTS;
+      context.body = TOO_MANY_REQUESTS_MESSAGE;
+    });
   }
 
   /** Provider endpoint paths for enabled features (used to verify the static gate). */

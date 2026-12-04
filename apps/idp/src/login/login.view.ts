@@ -44,8 +44,11 @@ export function homePage(username: string): string {
  * same-origin POST to `/logout`. The POST (never the GET) performs revocation, so
  * a cross-site navigation still arrives with the IdP session cookie attached —
  * the browser treats the POST as same-origin because it originates here.
+ *
+ * The submit is inline, so it carries the nonce its response minted: that is the
+ * one script the page's CSP allows.
  */
-export function logoutPage(): string {
+export function logoutPage(scriptNonce: string): string {
   return `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Signing out</title></head>
@@ -56,7 +59,7 @@ export function logoutPage(): string {
 <button type="submit">Sign out</button>
 </form>
 </main>
-<script>document.getElementById('logout-form').submit();</script>
+<script nonce="${escapeHtml(scriptNonce)}">document.getElementById('logout-form').submit();</script>
 </body>
 </html>`;
 }

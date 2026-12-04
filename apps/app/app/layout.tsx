@@ -1,4 +1,6 @@
 import '@life/ui/styles.css';
+import { headers } from 'next/headers';
+import { SCRIPT_NONCE_HEADER } from '@/lib/auth/csp-nonce';
 import { TimeZoneSync } from './time-zone-sync';
 
 export const metadata = {
@@ -23,11 +25,16 @@ export const viewport = {
     because tokens.css reaches its accents through a descendant selector. */
 const applyStoredTheme = `try{var choice=localStorage.getItem('calm-theme');if(choice==='light'||choice==='dark'){document.documentElement.dataset.theme=choice}}catch(unavailableStorage){}`;
 
-export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+export default async function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
+  // The nonce `proxy.ts` minted for this response. Its CSP header names the same
+  // value, so this is the only inline script the browser will run; anything that
+  // ever appears without the stamp is refused.
+  const scriptNonce = (await headers()).get(SCRIPT_NONCE_HEADER) ?? undefined;
+
   return (
     <html lang="en" suppressHydrationWarning>
       <body suppressHydrationWarning>
-        <script dangerouslySetInnerHTML={{ __html: applyStoredTheme }} />
+        <script nonce={scriptNonce} dangerouslySetInnerHTML={{ __html: applyStoredTheme }} />
         <TimeZoneSync />
         {children}
       </body>

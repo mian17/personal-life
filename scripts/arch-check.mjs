@@ -2,7 +2,7 @@
 /**
  * Fail on an architecture violation that a static read can prove.
  *
- * Nine rules are mechanical, so they are checked here instead of in a review:
+ * Ten rules are mechanical, so they are checked here instead of in a review:
  *
  *   RULE 3 — one database per service. Two services may not resolve to the same
  *            store (the same mount holding the SQLite file, the same SQLite file
@@ -40,6 +40,11 @@
  *            through `routeLayoutMetadata(...)`, and that manifest and its declared
  *            icons must exist under `apps/app/public/`, because an install with no
  *            manifest gets a page screenshot instead of the area's icon.
+ *   RULE 12 — every declared todo-intent producer is reachable: the relay's `PRODUCERS`
+ *            names its descriptor, the origin it writes for is a `direction: 'write'`
+ *            entry in the grant table, and every POST to a delivery route carries
+ *            `originService`. A producer the relay never drains, or an origin the grant
+ *            table refuses, spends the intent instead of delivering it.
  *
  * Rules 1 and 2 of AGENTS.md Contract 2 — every read flow goes through the cache's
  * `getThrough` loader, and the cache holds serialized rows (ciphertext), not
@@ -1062,6 +1067,352 @@ export function checkProducerWritesDrain(worktree) {
   ];
 }
 
+/** The relay module: the producer registry lives here, and so does the one raw delivery call. */
+const RELAY_MODULE = join('apps', 'app', 'lib', 'outbox-relay.ts');
+
+/** The service module whose grant table decides what an origin may do. */
+const GRANT_TABLE_MODULE = join(
+  'apps',
+  'todo-service',
+  'src',
+  'todos',
+  'dto',
+  'grant-own-origin.dto.ts',
+);
+
+/** Where a producer reaches todo-service: one client module per producer, every one scanned. */
+const CLIENT_MODULES = join('apps', 'app', 'lib');
+
+/** A bare identifier, as a registry entry or a body expression spells one. */
+const IDENTIFIER = /[A-Za-z_$][\w$]*/g;
+
+/** A module's comment-stripped code, or null when there is no readable file there. */
+function moduleCode(worktree, path) {
+  const absolute = join(worktree, path);
+  if (!existsSync(absolute) || !statSync(absolute).isFile()) return null;
+  return codeOf(readFileSync(absolute, 'utf8'));
+}
+
+/**
+ * The text a block encloses: `opener` matches everything up to and including the block's
+ * opening delimiter, and `close` is the character that ends it. Null when the file has no such
+ * block, or the block never closes.
+ *
+ * Depth is counted, because the grant table's rows carry braces of their own: the first `}`
+ * a hand-rolled scan met would be a row's, and the table would be read as one row long.
+ */
+function enclosedBy(code, opener, close) {
+  const opened = opener.exec(code);
+  if (opened === null) return null;
+
+  const open = opened[0].slice(-1);
+  const start = opened.index + opened[0].length;
+  let depth = 1;
+  for (let index = start; index < code.length; index += 1) {
+    if (code[index] === open) depth += 1;
+    else if (code[index] === close) depth -= 1;
+    if (depth === 0) return code.slice(start, index);
+  }
+  return null;
+}
+
+/** The producer constants the relay drains, as its `PRODUCERS` literal names them, or null. */
+function relayedProducers(code) {
+  const literal = enclosedBy(code, /\bPRODUCERS\b[^=]*=\s*\[/, ']');
+  if (literal === null) return null;
+  return new Set([...literal.matchAll(IDENTIFIER)].map((entry) => entry[0]));
+}
+
+/** Rule 12's message for a descriptor the relay's registry does not name. */
+function unwiredProducerMessage(name) {
+  return `${name} is exported but absent from PRODUCERS in ${RELAY_MODULE}; the relay never drains this producer, so every intent it queues sits pending forever`;
+}
+
+/** Rule 12's message for a relay that cannot be read at all. */
+function unreadableRelayMessage() {
+  return `${RELAY_MODULE} is missing or unreadable, so no producer can be shown to be drained; a gate that reads no registry must never look green`;
+}
+
+/** Rule 12's message for a relay carrying no `PRODUCERS` literal. */
+function unlocatedRegistryMessage() {
+  return `${RELAY_MODULE} declares no PRODUCERS array literal, so the producers it drains cannot be read and their reachability is unverified`;
+}
+
+/**
+ * The first assertion: a declared producer is one the relay's registry names. A descriptor the
+ * relay never reads queues intents no one delivers.
+ */
+function unwiredProducerFindings(worktree) {
+  const code = moduleCode(worktree, RELAY_MODULE);
+  if (code === null) return [finding(RELAY_MODULE, 1, 12, unreadableRelayMessage())];
+
+  const relayed = relayedProducers(code);
+  if (relayed === null) return [finding(RELAY_MODULE, 1, 12, unlocatedRegistryMessage())];
+
+  return producerModules(worktree).flatMap(({ file, text, prefix }) => {
+    const name = `${prefix}_TODO_PRODUCER`;
+    if (relayed.has(name)) return [];
+    return [finding(file, lineOf(text, name), 12, unwiredProducerMessage(name))];
+  });
+}
+
+/** The `service:` literal a producer descriptor names, or null when it names none. */
+function producerOrigin(code) {
+  const named = /service\s*:\s*(['"])([^'"]+)\1/.exec(code);
+  return named === null ? null : named[2];
+}
+
+/** One `'origin': { direction: … }` row of the grant table: the origin, then its direction. */
+const GRANT_ROW = /(['"])([A-Za-z][\w-]*)\1\s*:\s*\{[^}]*?\bdirection\s*:\s*(['"])(\w+)\3/g;
+
+/** What the grant table allows each origin to do, or null when the table cannot be located. */
+function grantDirections(code) {
+  const table = enclosedBy(code, /\bSELF_SERVICE_GRANT\b[^=]*=\s*\{/, '}');
+  if (table === null) return null;
+  return new Map([...table.matchAll(GRANT_ROW)].map((row) => [row[2], row[4]]));
+}
+
+/** Rule 12's message for an origin the grant table does not let write. */
+function unwritableOriginMessage({ name, origin, direction }) {
+  const granted = direction === null ? 'no direction' : `direction: '${direction}'`;
+  return `${name} names ${origin}, which SELF_SERVICE_GRANT grants ${granted}; only a write origin may deliver, so todo-service answers 403 and the relay publishes the intent as revoked`;
+}
+
+/** Rule 12's message for a descriptor that names no origin at all. */
+function unnamedOriginMessage(name) {
+  return `${name} declares no service literal, so SELF_SERVICE_GRANT cannot say what its origin may do and its reachability is unverified`;
+}
+
+/** Rule 12's message for a grant table that cannot be read at all. */
+function unreadableGrantTableMessage() {
+  return `${GRANT_TABLE_MODULE} is missing or unreadable, so no origin can be shown to be writable; a gate that reads no grant table must never look green`;
+}
+
+/** Rule 12's message for the DTO module carrying no `SELF_SERVICE_GRANT` table. */
+function unlocatedGrantTableMessage() {
+  return `${GRANT_TABLE_MODULE} declares no SELF_SERVICE_GRANT table, so no direction can be read and every producer's origin is unverified`;
+}
+
+/**
+ * The second assertion: every producer writes.
+ *
+ * One-directional on purpose — every producer must be a write origin, not every origin a
+ * producer. `focus-service` is `direction: 'read'` and has no descriptor, so it is never
+ * judged here; a rule that demanded a producer per origin would fail on the one origin that
+ * is meant to read.
+ */
+function unwritableOriginFindings(worktree) {
+  const code = moduleCode(worktree, GRANT_TABLE_MODULE);
+  if (code === null) return [finding(GRANT_TABLE_MODULE, 1, 12, unreadableGrantTableMessage())];
+
+  const directions = grantDirections(code);
+  if (directions === null) {
+    return [finding(GRANT_TABLE_MODULE, 1, 12, unlocatedGrantTableMessage())];
+  }
+
+  return producerModules(worktree).flatMap(({ file, text, prefix }) => {
+    const name = `${prefix}_TODO_PRODUCER`;
+    const origin = producerOrigin(codeOf(text));
+    if (origin === null) return [finding(file, lineOf(text, name), 12, unnamedOriginMessage(name))];
+
+    const direction = directions.get(origin) ?? null;
+    if (direction === 'write') return [];
+    const line = lineOf(text, 'service:');
+    return [finding(file, line, 12, unwritableOriginMessage({ name, origin, direction }))];
+  });
+}
+
+/** A route expression: the string or template literal whose content names a todo route. */
+const TODO_ROUTE = /(['"`])(\/api\/todos\/origin[^'"`]*)\1/g;
+
+/**
+ * The three routes an intent is delivered to. `/api/todos/origin-grant` and
+ * `/api/todos/origin/open` share the prefix and are not among them: the first writes a grant
+ * and the second reads the owner's open tasks, so judging either would be wrong.
+ */
+const DELIVERY_ROUTES = [
+  /^\/api\/todos\/origin$/,
+  /^\/api\/todos\/origin\/[^/]+\/complete$/,
+  /^\/api\/todos\/origin\/[^/]+\/rename$/,
+];
+
+/** True for a path an intent is posted to. */
+function isDeliveryRoute(route) {
+  return DELIVERY_ROUTES.some((shape) => shape.test(route));
+}
+
+/** A call naming a method other than POST reads, patches or deletes; it delivers nothing. */
+const NOT_A_POST = /\bmethod\s*:\s*(['"])(?!POST\b)[A-Z]+\1/;
+
+/**
+ * The arguments that follow a route literal, up to the parenthesis closing its call.
+ *
+ * Counted forward from the path rather than backward to the call's opening parenthesis: the
+ * path is the argument naming the route, and an argument before it may carry parentheses of
+ * its own. Null when the call never closes, so the caller can say it could not read the
+ * request instead of assuming the request carried the origin.
+ */
+function argumentsAfter(code, from) {
+  let depth = 0;
+  for (let index = from; index < code.length; index += 1) {
+    const character = code[index];
+    if (character === '(' || character === '{' || character === '[') depth += 1;
+    else if (character === ')' || character === '}' || character === ']') depth -= 1;
+    if (depth < 0) return code.slice(from, index);
+  }
+  return null;
+}
+
+/** The expression a call passes as its body, or null when it passes none. */
+function bodyOf(args) {
+  const declared = /\bbody\s*:/.exec(args);
+  return declared === null ? null : args.slice(declared.index + declared[0].length);
+}
+
+/**
+ * The members of the type `name` is annotated with in this code, or '' when none of its
+ * annotations names a declared interface.
+ *
+ * Every annotation of that name is tried, not the first: a body expression reads
+ * `body: JSON.stringify(body)` like an annotation, and `JSON` is capitalised, so the first
+ * match is the call site rather than the signature. The declaration is what settles it.
+ */
+function annotatedMembers(code, name) {
+  // `name` is a binding read out of a body expression, so no character of it is pattern syntax.
+  const annotations = code.matchAll(new RegExp(String.raw`\b${name}\s*:\s*([A-Z][\w]*)\b`, 'g'));
+
+  for (const annotation of annotations) {
+    const opener = new RegExp(String.raw`\binterface\s+${annotation[1]}\b[^{;]*\{`);
+    const members = enclosedBy(code, opener, '}');
+    if (members !== null) return members;
+  }
+  return '';
+}
+
+/**
+ * True when a body carries the origin: it names `originService` itself, or it passes a value
+ * whose declared type has that member — the typed path, where the interface is the guarantee
+ * and the call site is only `JSON.stringify(body)`.
+ */
+function carriesOrigin(body, code) {
+  if (body === null) return false;
+  if (body.includes('originService')) return true;
+  return [...body.matchAll(IDENTIFIER)].some(([name]) =>
+    annotatedMembers(code, name).includes('originService'),
+  );
+}
+
+/** Every delivery call site under the client modules, with the file and text it sits in. */
+function deliveryCallSites(worktree) {
+  return sourceFiles(join(worktree, CLIENT_MODULES)).flatMap((absolute) => {
+    const file = relative(worktree, absolute);
+    const code = codeOf(readFileSync(absolute, 'utf8'));
+
+    return [...code.matchAll(TODO_ROUTE)].flatMap((literal) => {
+      if (!isDeliveryRoute(literal[2])) return [];
+      return [
+        {
+          file,
+          code,
+          route: literal[2],
+          line: lineAt(code, literal.index),
+          args: argumentsAfter(code, literal.index + literal[0].length),
+        },
+      ];
+    });
+  });
+}
+
+/** Rule 12's message for a delivery whose body, and body type, name no origin. */
+function unstatedOriginMessage(route) {
+  return `delivers to ${route} with no originService in its body and none in the type that body names; todo-service answers 403 because no grant names the origin, so the relay publishes the intent as revoked`;
+}
+
+/** Rule 12's message for a delivery call this rule cannot read to its end. */
+function unreadableDeliveryMessage(route) {
+  return `posts to ${route} in a call that never closes, so whether its body carries originService is unverified`;
+}
+
+/** One finding per delivery call that is not a POST, or carries no origin. */
+function deliveryFindings({ file, code, route, line, args }) {
+  if (args === null) return [finding(file, line, 12, unreadableDeliveryMessage(route))];
+  if (NOT_A_POST.test(args)) return [];
+  if (carriesOrigin(bodyOf(args), code)) return [];
+  return [finding(file, line, 12, unstatedOriginMessage(route))];
+}
+
+/** Rule 12's message for a client tree with no delivery call in it to read. */
+function noDeliverySiteMessage() {
+  return `no delivery POST was found under ${CLIENT_MODULES}, so this rule can prove nothing about the origin a producer sends; an empty scan must never look green`;
+}
+
+/**
+ * The third assertion: every delivery POST names the origin it acts for. A delivery the
+ * service cannot attribute to a grant is refused, and the relay records the refusal as
+ * revocation — so the intent is spent rather than delivered.
+ */
+function unstatedOriginFindings(worktree) {
+  const sites = deliveryCallSites(worktree);
+  if (sites.length === 0) return [finding(CLIENT_MODULES, 1, 12, noDeliverySiteMessage())];
+  return sites.flatMap((site) => deliveryFindings(site));
+}
+
+/**
+ * RULE 12 — every declared todo-intent producer is reachable.
+ *
+ * The failure it prevents: a producer is declared and never wired. `meal-api.ts` and
+ * `meditation-api.ts` each export a `*_TODO_PRODUCER`, and the descriptor alone delivers
+ * nothing — three separate pieces of code have to agree with it. The relay drains what its
+ * `PRODUCERS` literal names, so a descriptor missing from that list queues intents nobody
+ * reads: the user logs a meal, the task never moves, and every test is green because none of
+ * them asked who drains. The grant table decides what an origin may do, so a producer the
+ * table calls `direction: 'read'` is refused `403` on delivery — and the relay records a
+ * `403` as revocation and publishes the row, so the intent is spent rather than delivered.
+ * The delivery itself has to name the origin it acts for, because the route looks that name
+ * up in the caller's grants and a body without it has nothing to look up.
+ *
+ * Three assertions, all static reads of literals and call sites:
+ *
+ *   1. WIRED — every `apps/app` module exporting a `*_TODO_PRODUCER` has that constant named
+ *      inside the `PRODUCERS` array literal in `apps/app/lib/outbox-relay.ts`.
+ *   2. WRITE GRANT — the `service:` literal each descriptor names is an origin
+ *      `SELF_SERVICE_GRANT` grants `direction: 'write'`. One-directional on purpose: every
+ *      producer must be a write origin, not every origin a producer. `focus-service` is
+ *      `direction: 'read'` and has no producer, so this rule never judges it.
+ *   3. ORIGIN ON THE WIRE — every POST under `apps/app/lib` whose path is a delivery route
+ *      carries `originService`, in the body itself or in the type that body names. The
+ *      delivery routes are exactly three shapes — `POST <base>/api/todos/origin`,
+ *      `POST <base>/api/todos/origin/<id>/complete` and
+ *      `POST <base>/api/todos/origin/<id>/rename`. `/api/todos/origin-grant` and
+ *      `/api/todos/origin/open` share the prefix and are deliberately not delivery routes:
+ *      the first writes a grant and the second reads, so judging either would be wrong.
+ *
+ * Absent input is a finding, never a pass. A relay that cannot be read, a `PRODUCERS` literal
+ * that cannot be located, a grant table that cannot be located, and a client tree with no
+ * delivery POST in it at all are each reported, because a gate that read nothing must not look
+ * green. That mirrors rule 7's unparsable workflow and rule 9's producer module with no
+ * declared writes list: the missing input is the finding, not a reason to stay quiet.
+ *
+ * What it deliberately cannot see, because it is a static read of literals and call sites: a
+ * producer reached through an alias or a re-export (a descriptor spread into a second constant,
+ * a `PRODUCERS` built by `.concat`), a queue `area` typo — a wrong area makes the relay read
+ * `404` and publish nothing, silently, and this rule says nothing about it — a body type
+ * declared in another module, and an annotation matched by parameter name rather than resolved
+ * through scope. It also proves the origin FIELD is present, never that its VALUE is correct:
+ * an intent that sends `meal-service` for a meditation write passes here and is a `403` at
+ * runtime.
+ *
+ * Topology-scoped like rules 3, 4, 6, 8, 9, 10 and 11: the sources on disk are the subject, so
+ * a producer declared on any branch is judged.
+ */
+export function checkProducerWritesAreReachable(worktree) {
+  return [
+    ...unwiredProducerFindings(worktree),
+    ...unwritableOriginFindings(worktree),
+    ...unstatedOriginFindings(worktree),
+  ];
+}
+
 /** The directories whose every file is a run's output: gitignored, never a shipping artifact. */
 const RUN_ARTIFACT_DIRECTORIES = ['docs/handoffs/', 'docs/research/'];
 
@@ -1207,7 +1558,7 @@ export function checkRouteSegmentsShipManifests(worktree) {
   return layouts.flatMap((file) => manifestFindings(worktree, file));
 }
 
-/** Every finding across the nine rules, in rule order. */
+/** Every finding across the ten rules, in rule order. */
 export function runChecks({ worktree, base }) {
   return [
     ...checkDatabasePerService(worktree),
@@ -1217,6 +1568,7 @@ export function runChecks({ worktree, base }) {
     ...checkNoSelfHostedRunners(worktree),
     ...checkDevDatabaseIsScratch(worktree),
     ...checkProducerWritesDrain(worktree),
+    ...checkProducerWritesAreReachable(worktree),
     ...checkRunArtifactsAreUntracked(worktree),
     ...checkRouteSegmentsShipManifests(worktree),
   ];

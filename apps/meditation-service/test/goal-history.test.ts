@@ -146,15 +146,21 @@ describe('GoalHistoryService', () => {
     const { service, rows, entries } = createService();
     await service.setGoal(OWNER, A_DAY, 45);
 
+    // A digit search cannot prove this: the body is base64url of random bytes, so `45` turns up
+    // inside a perfectly correct ciphertext about one run in fifty. Assert the encoded shape a
+    // seal always has (two base64url parts after the prefix) and the one substring a leak must
+    // carry — the field name, whose quote the base64url alphabet excludes, so it can never
+    // appear by chance.
     expect(rows[0].content.startsWith('enc.v1.')).toBe(true);
-    expect(rows[0].content).not.toContain('45');
+    expect(rows[0].content).toMatch(/^enc\.v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
+    expect(rows[0].content).not.toContain('"minutes"');
 
     // A read populates the one per-owner entry with the rows as persisted; that entry is the
-    // shape Redis would hold, so the same two checks cover it.
+    // shape Redis would hold, so the same checks cover it.
     await service.findAll(OWNER);
     const cached = JSON.stringify(entries.at(-1)?.value);
     expect(cached).toContain('enc.v1.');
-    expect(cached).not.toContain('45');
+    expect(cached).not.toContain('"minutes"');
   });
 
   it('refuses an impossible day instead of guessing one', async () => {

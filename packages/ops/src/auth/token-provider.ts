@@ -4,6 +4,14 @@
  * over untouched; one inside it is rotated once through `refresh()`, which
  * persists the rotated pair itself — this module never writes the store.
  *
+ * Rotation is guarded in two layers, because there are two ways to overlap. Every gateway
+ * `tools/call` is its own process, so the exclusive lock file in `refresh-lock.ts` makes those
+ * processes take turns. Inside one process, `inFlightRotation` is the inner layer: the first
+ * reader starts the rotation and the rest join its promise. The lock is only taken when a
+ * rotation is actually due — a token outside the skew window is handed over without it — and
+ * the store is read again under the lock, so a process that lost the race answers with the
+ * pair the winner wrote instead of presenting a refresh token the IdP already consumed.
+ *
  * A store that is absent reads as `undefined`, so the canonical `run \`npm run ops -- login\``
  * hint surfaces. A store that is present but holds a dead credential raises
  * `RefreshRejected` instead: rotation was needed and could not deliver, which is a
@@ -11,6 +19,7 @@
  */
 import { RefreshRejected, REFRESH_REJECTED_DETAIL } from '../transport/errors.js';
 import { refresh } from './refresh.js';
+import { withRefreshLock } from './refresh-lock.js';
 import { readTokens, type StoredTokens } from './token-store.js';
 
 const DEFAULT_REFRESH_SKEW_MS = 60_000;
@@ -22,7 +31,22 @@ let inFlightRotation: Promise<string> | undefined;
 export async function currentAccessToken(): Promise<string | undefined> {
   const stored = await readTokens();
   if (stored === undefined) return undefined;
-  if (!expiresSoon(stored, resolveRefreshSkewMs(process.env))) return stored.accessToken;
+  const skewMs = resolveRefreshSkewMs(process.env);
+  if (!expiresSoon(stored, skewMs)) return stored.accessToken;
+  return await withRefreshLock(() => rotateIfStillStale(stored, skewMs));
+}
+
+/** Under the lock, the pair this call saw may already be someone else's history. */
+async function rotateIfStillStale(
+  stored: StoredTokens,
+  skewMs: number,
+): Promise<string | undefined> {
+  const latest = await readTokens();
+  if (latest === undefined) return undefined;
+  // A different access token means another process rotated while this one waited: its pair
+  // is the answer, and asking the IdP again would present a refresh token already consumed.
+  if (latest.accessToken !== stored.accessToken) return latest.accessToken;
+  if (!expiresSoon(latest, skewMs)) return latest.accessToken;
   return await rotateAccessToken();
 }
 

@@ -41,12 +41,25 @@ jobs:
     # not killed, tight enough that a hung suite cannot bill a full hour of
     # runner minutes.
     timeout-minutes: 60
+    env:
+      # Whether the SonarCloud step may run. Dependabot-triggered runs are handed a
+      # read-only GITHUB_TOKEN and no repository secrets at all — a deliberate rule,
+      # because a dependency bump would otherwise be a way to exfiltrate every secret.
+      # SonarCloud then receives an empty token, the scan exits 3 with "Not
+      # authorized", and the whole job goes red on a pull request nobody can merge.
+      #
+      # The test lives in `env` because `secrets` is not a legal context in an `if:`
+      # at either job or step level; GitHub's documented fix for exactly this is to
+      # project the check into a job-level variable and test that variable in the
+      # step. A boolean only — the token itself still reaches the action through
+      # `env:`, never through a shell.
+      ANALYSE: ${{ secrets.SONAR_TOKEN != '' }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
           cache: npm
@@ -117,14 +130,17 @@ jobs:
             echo "Not a pull request run; skipping the changed-file format check."
             exit 0
           fi
-          files=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD \
-            | grep -E '\.(ts|tsx|js|jsx|mjs|cjs|json|css|md|ya?ml)$' || true)
-          if [ -z "$files" ]; then
+          # NUL-separated into an array, so each path reaches prettier as one
+          # argument: a fork's file name cannot pose as a flag, and a name with a
+          # space cannot word-split into two.
+          mapfile -d '' -t files < <(git diff -z --name-only --diff-filter=ACMR "$BASE_SHA"...HEAD \
+            | grep -zE '\.(ts|tsx|js|jsx|mjs|cjs|json|css|md|ya?ml)$' || true)
+          if [ "${#files[@]}" -eq 0 ]; then
             echo "No prettier-owned files changed; nothing to check."
             exit 0
           fi
-          echo "$files"
-          npx prettier --check $files
+          printf '%s\n' "${files[@]}"
+          npx prettier --check "${files[@]}"
 
       - name: Build native dependencies
         run: npm rebuild better-sqlite3 argon2
@@ -140,7 +156,7 @@ jobs:
       # served. A cold key (first run after a lockfile bump) still warns — nothing
       # exists to restore, and pre-creating an empty dir would only hide that.
       - name: Restore Next build cache
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: apps/app/.next/cache
           key: ${{ runner.os }}-next-${{ hashFiles('package-lock.json') }}-${{ github.sha }}
@@ -211,9 +227,26 @@ jobs:
       # the command line because the checked-in `sonar-project.properties` carries
       # the LOCAL container's key, which the edit-time gate matches literally.
       - name: SonarCloud scan
+        if: env.ANALYSE == 'true'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
         with:
           args: -Dsonar.projectKey=mian17_personal-life -Dsonar.organization=mian17
+
+      # A skipped quality gate must say so. Without this, a run that never analysed
+      # anything reads exactly like a run that analysed and found nothing — the
+      # difference matters most on the Dependabot PRs this skip exists for, where
+      # the alternative is a red check nobody can fix.
+      - name: Record that the analysis did not run
+        if: env.ANALYSE != 'true'
+        run: |
+          echo "::notice::SonarCloud analysis was skipped: this run has no SONAR_TOKEN, which is expected for Dependabot pull requests."
+          {
+            echo '### SonarCloud analysis skipped'
+            echo
+            echo 'This run received no `SONAR_TOKEN`, so no analysis ran. Dependabot-triggered'
+            echo 'runs never receive repository secrets; every other run does. The test suite'
+            echo 'above still ran in full — only the scan was skipped.'
+          } >> "$GITHUB_STEP_SUMMARY"

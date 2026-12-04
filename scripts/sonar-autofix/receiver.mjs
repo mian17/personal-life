@@ -37,13 +37,19 @@ const DEFAULT_CONFIG = {
   // checkout because a run force-removes its worktree before creating it.
   worktree:
     process.env.SONAR_AUTOFIX_WORKTREE ??
-    join(process.env.SONAR_AUTOFIX_REPO ?? resolve(import.meta.dirname, '../..'), '.pi/worktrees/sonar-autofix-run'),
+    join(
+      process.env.SONAR_AUTOFIX_REPO ?? resolve(import.meta.dirname, '../..'),
+      '.pi/worktrees/sonar-autofix-run',
+    ),
   // The agent reads the issue list and the PR body from files rather than from
   // prose in the prompt: retyping them drops backticks and words. This directory
   // is ignored by git and visible inside the sandbox.
   handoffDir:
     process.env.SONAR_AUTOFIX_HANDOFF ??
-    join(process.env.SONAR_AUTOFIX_REPO ?? resolve(import.meta.dirname, '../..'), '.pi/worktrees/sonar-autofix-handoff'),
+    join(
+      process.env.SONAR_AUTOFIX_REPO ?? resolve(import.meta.dirname, '../..'),
+      '.pi/worktrees/sonar-autofix-handoff',
+    ),
   timeoutMs: Number(process.env.SONAR_AUTOFIX_TIMEOUT_MS ?? 30 * 60 * 1000),
   maxIssues: Number(process.env.SONAR_AUTOFIX_MAX_ISSUES ?? 25),
   dryRun: process.env.SONAR_AUTOFIX_DRY_RUN === '1',
@@ -144,14 +150,19 @@ export function isActionable(payload, projectKey) {
 function describeIssues(payload) {
   const conditions = payload?.qualityGate?.conditions ?? [];
   const failed = conditions.filter((condition) => condition.status === 'ERROR');
-  return failed.map((condition) => `${condition.metric} = ${condition.value} (threshold ${condition.errorThreshold})`);
+  return failed.map(
+    (condition) =>
+      `${condition.metric} = ${condition.value} (threshold ${condition.errorThreshold})`,
+  );
 }
 
 export function createReceiver(config) {
   let busy = false;
 
   async function log(event, detail = {}) {
-    const line = sanitizeLogText(JSON.stringify({ at: new Date().toISOString(), event, ...detail }));
+    const line = sanitizeLogText(
+      JSON.stringify({ at: new Date().toISOString(), event, ...detail }),
+    );
     console.log(line);
     await appendFile(join(config.stateDir, 'runs.log'), `${line}\n`).catch(() => {});
   }
@@ -174,7 +185,8 @@ export function createReceiver(config) {
     const response = await fetch(`${config.sonarUrl}/api/issues/search?${query}`, {
       headers: { Authorization: `Basic ${credentials}` },
     });
-    if (!response.ok) throw new Error(`issues search failed: ${response.status} ${await response.text()}`);
+    if (!response.ok)
+      throw new Error(`issues search failed: ${response.status} ${await response.text()}`);
     const { issues = [], total = 0 } = await response.json();
     return {
       total,
@@ -190,7 +202,10 @@ export function createReceiver(config) {
 
   function git(args, { cwd = config.repo, env = childEnv() } = {}) {
     return new Promise((resolvePromise, reject) => {
-      const child = spawn(bin('git'), ['-C', cwd, ...args], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(bin('git'), ['-C', cwd, ...args], {
+        env,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       let stdout = '';
       let stderr = '';
       child.stdout.on('data', (chunk) => (stdout += chunk));
@@ -231,7 +246,11 @@ export function createReceiver(config) {
   /** `gh`, at a path resolved once. The binary is a literal, never caller data. */
   function gh(args, options = {}) {
     return new Promise((resolvePromise) => {
-      const child = spawn(bin('gh'), args, { env: childEnv(), ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(bin('gh'), args, {
+        env: childEnv(),
+        ...options,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       drain(child, resolvePromise);
     });
   }
@@ -239,7 +258,11 @@ export function createReceiver(config) {
   /** The sandbox agent entrypoint, at a path resolved once. */
   function agent(args, options = {}) {
     return new Promise((resolvePromise) => {
-      const child = spawn(bin('pi-sbx'), args, { env: childEnv(), ...options, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(bin('pi-sbx'), args, {
+        env: childEnv(),
+        ...options,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
       drain(child, resolvePromise);
     });
   }
@@ -282,11 +305,19 @@ export function createReceiver(config) {
    * commits but no PR is worse than one that failed loudly.
    */
   async function inspectDelivery(worktree, branch) {
-    const commits = await git(['rev-list', '--count', `origin/${config.baseBranch}..${branch}`], { cwd: worktree }).catch(() => '0');
-    const pushed = await git(['ls-remote', '--heads', 'origin', branch], { cwd: worktree }).then((output) => ({ code: 0, output }), (error) => ({ code: 1, output: String(error.message) }));
-    const pr = await gh(['pr', 'list', '--head', branch, '--json', 'url,isDraft', '--jq', '.[0].url // ""'], {
+    const commits = await git(['rev-list', '--count', `origin/${config.baseBranch}..${branch}`], {
       cwd: worktree,
-    });
+    }).catch(() => '0');
+    const pushed = await git(['ls-remote', '--heads', 'origin', branch], { cwd: worktree }).then(
+      (output) => ({ code: 0, output }),
+      (error) => ({ code: 1, output: String(error.message) }),
+    );
+    const pr = await gh(
+      ['pr', 'list', '--head', branch, '--json', 'url,isDraft', '--jq', '.[0].url // ""'],
+      {
+        cwd: worktree,
+      },
+    );
     return {
       commits: Number(commits) || 0,
       pushed: pushed.code === 0 && pushed.output.includes(branch),
@@ -301,17 +332,28 @@ export function createReceiver(config) {
    * `gh`'s argv (Sonar S6350).
    */
   async function createPullRequest(worktree, branch, prBodyPath, summary) {
-    const push = await git(['push', '--set-upstream', 'origin', branch], { cwd: worktree }).then((output) => ({ code: 0, output }), (error) => ({ code: 1, output: String(error.message) }));
+    const push = await git(['push', '--set-upstream', 'origin', branch], { cwd: worktree }).then(
+      (output) => ({ code: 0, output }),
+      (error) => ({ code: 1, output: String(error.message) }),
+    );
     if (push.code !== 0) throw new Error(`push failed: ${push.output}`);
 
-    const pr = await gh([
-      'pr', 'create',
-      '--draft',
-      '--base', config.baseBranch,
-      '--head', branch,
-      '--title', `fix(sonar): ${summary.issues.length} new-code issue(s)`,
-      '--body-file', prBodyPath,
-    ], { cwd: worktree });
+    const pr = await gh(
+      [
+        'pr',
+        'create',
+        '--draft',
+        '--base',
+        config.baseBranch,
+        '--head',
+        branch,
+        '--title',
+        `fix(sonar): ${summary.issues.length} new-code issue(s)`,
+        '--body-file',
+        prBodyPath,
+      ],
+      { cwd: worktree },
+    );
     if (pr.code !== 0) throw new Error(`gh pr create failed: ${pr.output}`);
     return pr.output.match(/https:\/\/\S+/)?.[0] ?? '';
   }
@@ -329,7 +371,9 @@ export function createReceiver(config) {
       '',
       `Targets ${summary.issues.length} of ${summary.total} new-code issues:`,
       '',
-      ...summary.issues.map((issue) => `- \`${issue.rule}\` ${issue.file}:${issue.line} — ${issue.message}`),
+      ...summary.issues.map(
+        (issue) => `- \`${issue.rule}\` ${issue.file}:${issue.line} — ${issue.message}`,
+      ),
       '',
       'Opened by the local sonar-autofix run. Review before merging.',
     ].join('\n');
@@ -350,7 +394,12 @@ export function createReceiver(config) {
     const summary = { total, issues, conditions: describeIssues(payload) };
 
     if (config.dryRun) {
-      await log('dry-run', { taskId, issues: issues.length, ofTotal: total, issuesPath: statePath });
+      await log('dry-run', {
+        taskId,
+        issues: issues.length,
+        ofTotal: total,
+        issuesPath: statePath,
+      });
       return;
     }
 
@@ -369,19 +418,28 @@ export function createReceiver(config) {
     // and name the worktree in the prompt so the agent lands in the existing
     // pi-personal-life sandbox, which is the one that mounts the repo and holds
     // the push credential.
-    const agentResult = await agent([
-      '--no-session', '-p',
-      '--append-system-prompt', brief,
+    const agentResult = await agent(
       [
-        `Worktree: ${worktree}`,
-        `Branch: ${branch} (from ${config.baseBranch}, target ${config.baseBranch}).`,
-        `Issues file: ${issuesPath}`,
-        `PR body file: ${prBodyPath}`,
-        '',
-        'Fix the issues, then commit, push, and open the draft PR as the brief describes.',
-      ].join('\n'),
-    ], { cwd: config.repo });
-    await log('agent-done', { taskId, code: agentResult.code, tail: agentResult.output.slice(-1500) });
+        '--no-session',
+        '-p',
+        '--append-system-prompt',
+        brief,
+        [
+          `Worktree: ${worktree}`,
+          `Branch: ${branch} (from ${config.baseBranch}, target ${config.baseBranch}).`,
+          `Issues file: ${issuesPath}`,
+          `PR body file: ${prBodyPath}`,
+          '',
+          'Fix the issues, then commit, push, and open the draft PR as the brief describes.',
+        ].join('\n'),
+      ],
+      { cwd: config.repo },
+    );
+    await log('agent-done', {
+      taskId,
+      code: agentResult.code,
+      tail: agentResult.output.slice(-1500),
+    });
 
     const delivery = await inspectDelivery(worktree, branch);
     if (delivery.url) {
@@ -406,7 +464,9 @@ export function createReceiver(config) {
     for await (const chunk of request) chunks.push(chunk);
     const body = Buffer.concat(chunks);
 
-    if (!signatureMatches(config.webhookSecret, body, request.headers['x-sonar-webhook-hmac-sha256'])) {
+    if (
+      !signatureMatches(config.webhookSecret, body, request.headers['x-sonar-webhook-hmac-sha256'])
+    ) {
       await log('rejected-signature', { remote: request.socket.remoteAddress });
       response.writeHead(401).end('bad signature');
       return;
@@ -460,8 +520,12 @@ export async function start(config = DEFAULT_CONFIG) {
       response.writeHead(500).end();
     });
   });
-  server.listen(config.port, '0.0.0.0', () =>
-    receiver.log('listening', { port: config.port, project: config.projectKey, dryRun: config.dryRun }),
+  server.listen(config.port, '127.0.0.1', () =>
+    receiver.log('listening', {
+      port: config.port,
+      project: config.projectKey,
+      dryRun: config.dryRun,
+    }),
   );
   return server;
 }

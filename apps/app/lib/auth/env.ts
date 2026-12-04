@@ -50,6 +50,25 @@ export function getIdpInternalIssuer(env: AuthEnvSource = process.env): string |
   return env.IDP_INTERNAL_ISSUER?.trim() || undefined;
 }
 
+/**
+ * Whether a TLS-terminating proxy sits in front of this app, so the forwarded
+ * headers that decide *access* (`x-forwarded-host`, `tailscale-user-login`) may
+ * be believed. Default false: with nothing in front of the app, a caller sending
+ * those headers is describing itself, not the request.
+ *
+ * `x-forwarded-for` is not gated by this flag, because it decides no access: the
+ * limiter keys buckets on it (`rate-limit.ts`), where a forged value buys the
+ * forger a bucket of its own and never another caller's budget.
+ *
+ * The name is shared on purpose — `apps/idp/src/config/trusted-proxy.ts` reads
+ * the same `TRUST_PROXY`, so both ends of the chain agree on whether forwarded
+ * headers are real. No deploy sets it by default, and no code here needs it set.
+ */
+export function trustsForwardedHeaders(env: AuthEnvSource = process.env): boolean {
+  const flag = env.TRUST_PROXY?.trim();
+  return flag === '1' || flag === 'true';
+}
+
 function requireAbsoluteUrl(name: string, value: string): URL {
   let url: URL;
   try {

@@ -2,6 +2,7 @@ import {
   getAuthEnv,
   getIdpInternalIssuer,
   getIdpIssuer,
+  trustsForwardedHeaders,
   validateAuthEnv,
   type AuthEnv,
 } from '@/lib/auth/env';
@@ -152,5 +153,17 @@ describe('getIdpInternalIssuer', () => {
     expect(getAuthEnv({ ...baseEnv, IDP_INTERNAL_ISSUER: 'http://idp:3003' }).internalIssuer).toBe(
       'http://idp:3003',
     );
+  });
+});
+
+describe('trustsForwardedHeaders', () => {
+  it('is off unless TRUST_PROXY opts in (the code default)', () => {
+    expect(trustsForwardedHeaders({})).toBe(false);
+    expect(trustsForwardedHeaders({ TRUST_PROXY: '0' })).toBe(false);
+  });
+
+  it('accepts the two spellings a deploy may write', () => {
+    expect(trustsForwardedHeaders({ TRUST_PROXY: '1' })).toBe(true);
+    expect(trustsForwardedHeaders({ TRUST_PROXY: 'true' })).toBe(true);
   });
 });
