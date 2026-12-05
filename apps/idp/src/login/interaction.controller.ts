@@ -9,10 +9,36 @@ import { secureCookie } from './dev-stack.js';
 import { loginPage } from './login.view.js';
 import { INTERACTION_BUDGET } from '../limits/request-budgets.js';
 import { PasswordGate, refuseLockedOut } from './password-gate.js';
+import { appRedirectUris } from '../oidc/clients.js';
 import { SessionsService } from '../sessions/sessions.service.js';
 import { OidcService } from '../oidc/oidc.service.js';
 
 const { SessionNotFound } = errors;
+
+/** Fail closed: nothing identified the caller, so the interaction stays private. */
+const EXPIRED = 'interaction expired or invalid';
+/** Something other than a spent interaction went wrong. */
+const INTERACTION_FAILED = 'interaction error';
+
+/**
+ * Where a spent interaction hands the browser back to: the app's origin, taken
+ * from the redirect URI the app already registers. A URI this run cannot parse
+ * yields no origin, and the caller keeps the fail-closed answer.
+ */
+function appOrigin(): string | undefined {
+  try {
+    return new URL(appRedirectUris(process.env)[0]).origin;
+  } catch {
+    return undefined;
+  }
+}
+
+/** True when the provider no longer holds the interaction this request names. */
+function interactionIsSpent(err: unknown): boolean {
+  return (
+    err instanceof SessionNotFound || (err instanceof Error && /interaction/.test(err.message))
+  );
+}
 
 /**
  * Bridges oidc-provider's `login` prompt to the Task 3 login. There is no second
@@ -36,12 +62,14 @@ export class InteractionController {
     try {
       details = await provider.interactionDetails(req, res);
     } catch (err) {
-      return this.expired(err, res);
+      await this.expired(err, uid, req, res);
+      return;
     }
 
     if (details.prompt.name !== 'login') {
       // Consent and every other prompt are out of scope (single-user, no consent).
-      return this.expired(new Error(`unsupported prompt: ${details.prompt.name}`), res);
+      await this.expired(new Error(`unsupported prompt: ${details.prompt.name}`), uid, req, res);
+      return;
     }
 
     const user = await this.sessions.findValid(readSessionToken(req.headers.cookie));
@@ -76,7 +104,8 @@ export class InteractionController {
         throw new Error(`unsupported prompt: ${details.prompt.name}`);
       }
     } catch (err) {
-      return this.expired(err, res);
+      await this.expired(err, uid, req, res);
+      return;
     }
 
     const verdict = await this.passwords.attempt(dto.username, dto.password, req.ip);
@@ -104,15 +133,43 @@ export class InteractionController {
     );
   }
 
-  /** Expired/unknown interaction (or an unexpected prompt): fail closed with 400. */
-  private expired(err: unknown, res: Response): void {
-    if (
-      err instanceof SessionNotFound ||
-      (err instanceof Error && /interaction/.test(err.message))
-    ) {
-      res.status(400).type('text/plain').send('interaction expired or invalid');
+  /**
+   * The interaction behind this request is gone: it was finished already, it
+   * expired, or it was never ours. A browser that still holds a live IdP session
+   * is handed back to the app, which restarts the authorization and completes
+   * through SSO; without one, the request fails closed.
+   */
+  private async expired(err: unknown, uid: string, req: Request, res: Response): Promise<void> {
+    // Express warns once a response is under way; there is nothing left to write.
+    if (res.headersSent) return;
+
+    if (!interactionIsSpent(err)) {
+      res.status(500).type('text/plain').send(INTERACTION_FAILED);
       return;
     }
-    res.status(500).type('text/plain').send('interaction error');
+
+    const user = await this.sessions.findValid(readSessionToken(req.headers.cookie));
+    const app = appOrigin();
+    if (!user || !app) {
+      res.status(400).type('text/plain').send(EXPIRED);
+      return;
+    }
+
+    this.retireInteractionCookie(uid, res);
+    res.redirect(303, `${app}/auth/login`);
+  }
+
+  /**
+   * The provider's interaction cookie outlives its row by up to the interaction
+   * TTL, so a browser keeps offering a spent one. Retire it for the path the
+   * provider scoped it to, then the browser stops carrying the dead URL.
+   */
+  private retireInteractionCookie(uid: string, res: Response): void {
+    res.clearCookie(this.oidc.provider().cookieName('interaction'), {
+      path: `/interaction/${uid}`,
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: secureCookie(),
+    });
   }
 }
