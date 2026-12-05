@@ -1,10 +1,14 @@
+import { jest } from '@jest/globals';
 import { INestApplication } from '@nestjs/common';
 import { createHash, randomBytes } from 'crypto';
 import { rmSync } from 'fs';
 import { join } from 'path';
 import request from 'supertest';
 import { Client } from './oidc-harness.js';
+import { SESSION_COOKIE } from '../src/login/cookies.js';
 import { OidcAdapterService } from '../src/oidc/adapter/oidc-adapter.service.js';
+import { OidcService } from '../src/oidc/oidc.service.js';
+import { SessionsService } from '../src/sessions/sessions.service.js';
 import { UsersService } from '../src/users/users.service.js';
 
 const TEST_DB = join(import.meta.dirname, 'test-idp-interaction.db');
@@ -16,6 +20,7 @@ const APP_ORIGIN = 'http://localhost:3000';
 const APP_CALLBACK = `${APP_ORIGIN}/auth/callback`;
 const INTERACTION_COOKIE = '_interaction';
 const EXPIRED_BODY = 'interaction expired or invalid';
+const INTERACTION_ERROR_BODY = 'interaction error';
 
 process.env.DB_PATH = TEST_DB;
 process.env.KEYS_PATH = TEST_KEYS;
@@ -53,6 +58,21 @@ describe('Spent interaction re-entry (e2e)', () => {
     expect(form.status).toBe(200);
     expect(form.type).toBe('text/html');
     expect(form.body).toContain(`action="${interactionPath}"`);
+  });
+
+  it('answers a provider failure that is not a spent interaction with a 500', async () => {
+    const browser = newBrowser();
+    const interactionPath = await startInteraction(browser);
+    const interactionDetails = rejectNextInteractionDetails(new Error('boom'));
+
+    try {
+      const failed = await browser.get(interactionPath);
+
+      expect(failed.status).toBe(500);
+      expect(failed.body).toBe(INTERACTION_ERROR_BODY);
+    } finally {
+      interactionDetails.mockRestore();
+    }
   });
 
   describe('a browser that already finished its interaction', () => {
@@ -96,6 +116,55 @@ describe('Spent interaction re-entry (e2e)', () => {
       expect(clearsInteractionCookieFor(replayed.setCookie, uid)).toBe(true);
     });
 
+    it('treats an error that names the interaction as the provider losing it', async () => {
+      // The library's own class is not the only way a lookup announces a spent
+      // interaction, so a message that names one is spent too.
+      const interactionDetails = rejectNextInteractionDetails(
+        new Error('interaction session not found'),
+      );
+
+      try {
+        const replayed = await browser.get(interactionPath);
+
+        expect(replayed.status).toBe(303);
+        expect(replayed.location).toBe(`${APP_ORIGIN}/auth/login`);
+      } finally {
+        interactionDetails.mockRestore();
+      }
+    });
+
+    it('keeps the 400 when the cookie names a session that was destroyed', async () => {
+      // A cookie is not a session: this browser offers one whose row is gone, so
+      // there is nothing to resume and the answer stays fail-closed.
+      const replayed = await request(app.getHttpServer())
+        .get(interactionPath)
+        .set('Cookie', `${SESSION_COOKIE}=${await destroyedSessionToken()}`);
+
+      expect(replayed.status).toBe(400);
+      expect(replayed.text).toBe(EXPIRED_BODY);
+    });
+
+    describe('when this run cannot name the app', () => {
+      let registered: string | undefined;
+
+      beforeEach(() => {
+        registered = process.env.OIDC_APP_REDIRECT_URIS;
+        process.env.OIDC_APP_REDIRECT_URIS = 'not a url';
+      });
+
+      afterEach(() => {
+        if (registered === undefined) delete process.env.OIDC_APP_REDIRECT_URIS;
+        else process.env.OIDC_APP_REDIRECT_URIS = registered;
+      });
+
+      it('keeps the 400 for a live session the run has no app to hand back to', async () => {
+        const replayed = await browser.get(interactionPath);
+
+        expect(replayed.status).toBe(400);
+        expect(replayed.body).toBe(EXPIRED_BODY);
+      });
+    });
+
     it('keeps the 400 when the spent URL arrives without a live session', async () => {
       // The stale cookie on a browser whose session is gone: nothing to resume.
       const staleCookieOnly = await postInteraction(
@@ -124,6 +193,23 @@ describe('Spent interaction re-entry (e2e)', () => {
     const authorize = await browser.get(authorizePath());
     expect(authorize.status).toBe(303);
     return new URL(authorize.location!, ISSUER).pathname;
+  }
+
+  /** Makes the provider fail its next interaction lookup with `error`. */
+  function rejectNextInteractionDetails(error: unknown) {
+    return jest
+      .spyOn(app.get(OidcService).provider(), 'interactionDetails')
+      .mockRejectedValueOnce(error);
+  }
+
+  /** A token naming a session that no longer exists — the cookie a closed tab keeps. */
+  async function destroyedSessionToken(): Promise<string> {
+    const owner = await app.get(UsersService).findByUsername('alice');
+    if (!owner) throw new Error('the alice fixture is missing');
+    const sessions = app.get(SessionsService);
+    const token = await sessions.create(owner);
+    await sessions.destroy(token);
+    return token;
   }
 });
 
