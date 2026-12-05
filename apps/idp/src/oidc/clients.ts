@@ -49,9 +49,11 @@ export function resolveAppClientSecret(env: NodeJS.ProcessEnv = process.env): st
  * matches with zero config: dev registers both loopback spellings on :3000 (the
  * app canonicalizes to `localhost`; a hand-run setup may use `127.0.0.1`),
  * production → :3002. The exact string must match the browser URL and the app's
- * `OIDC_APP_REDIRECT_URI`.
+ * `OIDC_APP_REDIRECT_URI`. This is also the IdP's one answer to "where is the
+ * app", so a spent interaction URL is handed back to the origin parsed here
+ * rather than to a second, drifting copy of the setting.
  */
-function appRedirectUris(env: NodeJS.ProcessEnv): string[] {
+export function appRedirectUris(env: NodeJS.ProcessEnv): string[] {
   const raw = env.OIDC_APP_REDIRECT_URIS?.trim();
   if (raw) {
     return raw
